@@ -15,3 +15,6 @@ testfile123
 
 # KiCad DRC report -- regenerable from Inspect -> Design Rules Checker
 *.rpt
+
+# ad-hoc floorplan diagram -- not produced by the build, would go stale
+floorplan.svg
