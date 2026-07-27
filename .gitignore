@@ -3,5 +3,12 @@ __pycache__/
 *.lck
 *.zip
 .history/
+
+# KiCad per-user local settings (window layout, last-used layer, etc.) --
+# regenerated on open, not shared design intent.
+*.kicad_prl
+
+# stray log written by a KiCad plugin with a hardcoded Windows path
+*kleplace*
 .git_broken/
 testfile123
