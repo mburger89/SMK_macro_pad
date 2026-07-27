@@ -1519,6 +1519,13 @@ def build_pro():
                 # KiCad reserves index 0 of each list for the "use netclass
                 # value" entry the dropdown shows at the top, hence the
                 # leading zeros; the real presets follow.
+                # VERIFIED live in KiCad 10 (2026-07-27): the toolbar dropdowns
+                # render index 0 as "Track: use netclass width" / "Via: use
+                # netclass sizes" (NOT a literal 0.0000 mm entry), and Board
+                # Setup -> Pre-defined Sizes lists exactly the 5 track widths
+                # and 4 via sizes below with no stray zero row. Dropping these
+                # leading zeros would silently consume the first real preset
+                # as the netclass slot instead.
                 "track_widths": [0.0] + TRACK_WIDTHS,
                 "via_dimensions": ([{"diameter": 0.0, "drill": 0.0}] +
                                    [{"diameter": d, "drill": dr} for d, dr in VIA_SIZES]),

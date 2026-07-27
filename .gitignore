@@ -12,3 +12,6 @@ __pycache__/
 *kleplace*
 .git_broken/
 testfile123
+
+# KiCad DRC report -- regenerable from Inspect -> Design Rules Checker
+*.rpt

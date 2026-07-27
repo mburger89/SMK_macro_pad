@@ -145,29 +145,47 @@ Re-check the live page before ordering — JLCPCB revises these periodically.
   from the sister project's own datasheet-checked work.
 - Matrix diode topology/wiring: **high confidence** — same COL2ROW pattern
   and footprints as the verified keyboard, just a smaller grid.
-- Board layout/component placement: **new for this board.** Placed with
-  generous spacing and checked with the script's own bounding-box overlap
-  scan, but NOT run through KiCad's real DRC or a routed check. Expect to
-  nudge a few parts once you open it in KiCad, especially anywhere near
-  the RP2040/flash cluster (a small courtyard overlap between U1 and U5 is
-  inherited from the same tight spacing the keyboard project uses there —
-  cosmetic, not a copper-clearance issue).
-- Each matrix key's diode (`SW{n}` / `D{n}`) shows as a courtyard overlap
-  in the scan — this is expected and intentional (same relative offset the
-  keyboard project uses across all 59 of its keys), not a new problem.
+- Board layout/component placement: **new for this board**, and now run
+  through KiCad 10's real DRC (2026-07-27, report below). Result: 52
+  violations + 143 unconnected pads, and every one is either expected or
+  cosmetic:
+
+  | Count | Type | Assessment |
+  |---|---|---|
+  | 143 | `unconnected_items` | expected — the board is unrouted |
+  | 16 | `courtyards_overlap` | expected — verified to be exactly each switch with **its own** diode, the sister project's intentional per-key offset |
+  | 15 | `silk_over_copper` | cosmetic — silkscreen over pads |
+  | 12 | `silk_overlap` | cosmetic — ref-des text colliding (C16, SW18/19, C20, J3…) |
+  | 5 | `starved_thermal` | minor — GND zone spoke count, resolves on routing/refill |
+  | 3 | `lib_footprint_mismatch` | benign, see below |
+  | 1 | `silk_edge_clearance` | cosmetic — silk clipped by board edge |
+
+  **Zero copper violations** — no clearance, track-width, annular-ring, via
+  or hole errors. Worth being precise about what that does and doesn't
+  prove: the board currently has 0 track segments and 0 vias, so DRC could
+  not yet exercise the track/via rules. What it *does* confirm is that the
+  rules and presets are correctly loaded and that the placement itself is
+  clean. Re-run DRC after routing for the real test.
+
+  The 3 `lib_footprint_mismatch` warnings are a generator artifact, not a
+  design problem: `export_libs()` writes each library copy in its default
+  orientation, while the board places `SW18`/`SW19` on the back side
+  (`side="B"`) and `J1` at 180°. KiCad flags the instance as a local
+  override; the board is authoritative and the geometry is self-consistent.
+- The silkscreen violations are worth a cleanup pass before fab (mostly
+  auto-placed ref-des text landing on pads), but none affect copper.
 - RM2 antenna keepout zone (west edge) placement: **VERIFY** — not
   physically prototyped, same caveat as the keyboard project.
 - Status LED (GPIO8) and battery-sense divider are this project's own
   additions (not present on the keyboard board) — straightforward, but
   unverified against a real assembled board.
 - Pre-defined track/via sizes: values are checked against JLCPCB's published
-  table (see above) and asserted in the generator. One format detail is worth
-  eyeballing on first open: KiCad reserves index 0 of each pre-defined list
-  for the dropdown's "use netclass value" row, which is why each list starts
-  with a zero entry. If Board Setup → Pre-defined Sizes shows a stray
-  `0.0000 mm` row instead of "netclass", drop the leading zeros in
-  `build_pro()` — harmless either way, but that's the one thing here I
-  couldn't verify without KiCad in front of me.
+  table (see above), asserted in the generator, and **verified live in KiCad
+  10** — Board Setup → Pre-defined Sizes lists exactly the 5 track widths and
+  4 via sizes with no stray zero row, and the toolbar dropdowns show "use
+  netclass width"/"use netclass sizes" for the reserved index-0 slot. The
+  Constraints page likewise reads back 0.09 clearance, 0.09 track, **0.15
+  annular**, 0.25 via, 1.0/0.15 silkscreen.
 
 ## Repo contents
 
