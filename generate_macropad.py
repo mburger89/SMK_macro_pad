@@ -1139,58 +1139,52 @@ def build_schematic():
 '''
 
 # ============================================================ PCB ==========
-BOARD = dict(x1=0.0, y1=0.0, x2=190.0, y2=110.0)
+BOARD = dict(x1=0.0, y1=0.0, x2=120.0, y2=100.0)
 
 def build_pcb():
     fps = []
 
     # ================================================================
-    # FLOORPLAN -- the board is organised into labelled functional
-    # blocks so it is obvious at a glance what belongs to what. Each
-    # block below is (name, x0, y0, x1, y1); build_blocks() draws the
-    # rectangle + caption on Cmts.User, a DOCUMENTATION layer, so the
-    # grouping is visible in the editor without adding any copper,
-    # silkscreen or fab output (and therefore without adding a single
-    # new DRC violation).
+    # FLOORPLAN -- seven labelled functional blocks, packed to keep the
+    # board small. Each block is (name, x0, y0, x1, y1); build_blocks()
+    # draws it on Cmts.User, a DOCUMENTATION layer, so the grouping is
+    # visible in the editor without adding copper, silkscreen or fab
+    # output (and therefore without a single new DRC violation).
+    # check_blocks() then asserts blocks never overlap and every
+    # footprint lands inside exactly one of them.
     #
-    # Every component is placed inside exactly one block, and the
-    # blocks are verified non-overlapping + component-containment is
-    # asserted in check_blocks(). Ordering roughly follows signal
-    # flow: USB in at the north edge, power down the east side,
-    # MCU centre-east feeding the matrix to its west, wireless on the
-    # far west edge with its antenna pointing off-board.
+    # PACKING NOTES -- what actually sets the board size:
+    #   * The 4x4 matrix is immovable: 19.05mm key pitch is mechanical,
+    #     so it is a fixed ~75 x 73mm rectangle and dominates the board.
+    #     Everything else is fitted around it, not the other way round.
+    #   * The RM2's antenna keepout (18.5 x 14.5mm of mandated-empty
+    #     board) must point off a real edge, and the module+keepout
+    #     strip is 35mm long, so wireless has to sit on the west edge
+    #     in the band below the matrix -- the only west-edge run tall
+    #     enough for it.
+    #   * USB-C and the power slide switch need board edges too (north
+    #     and east respectively).
+    #   * The x81.5-88 channel between the matrix and the east column
+    #     is left deliberately: it carries the matrix->MCU fanout and
+    #     hosts two mounting holes, so it is working space, not waste.
+    # Result: 120 x 100mm at ~75% block coverage, down from 190 x 110
+    # at 52% -- a 43% smaller board for the same circuit.
     # ================================================================
     BLOCKS = [
-        ("WIRELESS -- RM2 module (gSPI)",        17.0,  39.0,  44.0,  61.0),
-        ("4x4 KEY MATRIX -- COL2ROW",            44.0,  10.0, 122.0,  87.0),
-        # East edge kept at 176 so the block box stops short of mounting
-        # hole H2 at (182,8) -- the holes are deliberately block-less.
-        ("USB-C + ESD",                         145.0,   0.4, 176.0,  16.0),
-        ("RP2040 CORE -- flash, xtal, decoupl.", 133.0,  17.0, 181.5,  43.5),
-        ("POWER -- mux, LDO, switch, VBAT sense",134.0,  49.0, 189.0,  67.0),
-        ("CHARGER + INDICATORS + BATTERY",       128.0,  77.0, 186.0,  93.0),
-        ("DEBUG -- SWD, RESET, BOOTSEL",          51.0,  93.0, 100.0, 104.0),
+        ("WIRELESS -- RM2 module (gSPI)",         17.0,  80.5,  44.0,  97.0),
+        ("4x4 KEY MATRIX -- COL2ROW",              6.0,   7.0,  81.5,  80.5),
+        ("USB-C + ESD",                           91.0,   0.4, 118.5,  12.0),
+        ("RP2040 CORE -- flash, xtal, decoupl.",  88.0,  13.0, 117.0,  41.0),
+        ("POWER -- mux, LDO, switch, VBAT sense", 88.0,  44.0, 119.5,  70.0),
+        ("CHARGER + INDICATORS + BATTERY",        88.0,  75.0, 117.0,  98.0),
+        ("DEBUG -- SWD, RESET, BOOTSEL",          46.0,  81.5,  78.0,  96.0),
     ]
 
-    # ---------------------------------------------- WIRELESS ----------
-    # RM2 on the far west edge with its integrated antenna pointing
-    # off-board (fp_rm2's local -X is the keepout side, no rot param).
-    # Trade-off worth knowing: RP2040's gSPI pins (35/36/37/41) are on
-    # its EAST side while this module is west, so those 4 nets take a
-    # long trip. Keeping the matrix pins (U1's west side) facing the
-    # keys is the better trade for 8 matrix nets vs 4 radio nets, and
-    # an antenna wants a board edge away from everything else.
-    rm2_x, rm2_y = 27.25, 50.0
-    fps.append(fp_rm2("U6", rm2_x, rm2_y, U("sym", "U6")))
-    track("U6", rm2_x, rm2_y, 8.55, 7.55)
-    # gSPI isolation resistors, hard against the module's pin rows.
-    fps.append(fp_0603("R10", "470", 39.0, 44.0, 0, U("sym", "R10"), "RM2_DATA", "RM2_DOUT"))
-    track("R10", 39.0, 44.0, 1.5, 0.9)
-    fps.append(fp_0603("R11", "10k", 39.0, 48.0, 0, U("sym", "R11"), "RM2_DATA", "RM2_NIRQ"))
-    track("R11", 39.0, 48.0, 1.5, 0.9)
-
     # ---------------------------------------------- KEY MATRIX -------
-    KX0, KY0 = 55.0, 20.0
+    # Placed first: it is the fixed point the rest of the floorplan is
+    # built around. KX0/KY0 chosen so the leftmost diode courtyard
+    # (x-8.5, rotated 270) still clears the west mounting hole.
+    KX0, KY0 = 16.0, 15.0
     def key_xy(r, c):
         return (KX0 + c * PITCH, KY0 + r * PITCH)
     for i, (r, c) in enumerate(KEYS):
@@ -1198,61 +1192,67 @@ def build_pcb():
         n_sw = f"N_R{r}C{c}"
         fps.append(fp_gateron(f"SW{i+1}", x, y, n_sw, f"COL{c}", U("sym", f"SW{i+1}")))
         track_box(f"SW{i+1}", x - 9.7, x + 7.9, y - 7.5, y + 7.5)  # real (asymmetric) back courtyard
-        # Each key's diode tucks under its own switch -- the intentional
-        # per-key overlap inherited from the sister keyboard project.
+        # Each key's diode tucks under its own switch. rot=270, so its
+        # courtyard is the 2.5 x 1.15mm land turned on its side -- pass
+        # the rotation to track() or the scan checks the wrong extents.
         fps.append(fp_diode(f"D{i+1}", x - 8.5, y + 1.0, 270, f"ROW{r}", n_sw, U("sym", f"D{i+1}")))
-        track(f"D{i+1}", x - 8.5, y + 1.0, 2.5, 1.15)
+        track(f"D{i+1}", x - 8.5, y + 1.0, 2.5, 1.15, rot=270)
+
+    # ---------------------------------------------- WIRELESS ---------
+    # West edge, in the band below the matrix -- the antenna keepout
+    # (fp_rm2's local -X side) then points straight off the board.
+    rm2_x, rm2_y = 27.25, 88.5
+    fps.append(fp_rm2("U6", rm2_x, rm2_y, U("sym", "U6")))
+    track("U6", rm2_x, rm2_y, 8.55, 7.55)
+    fps.append(fp_0603("R10", "470", 39.0, 84.0, 0, U("sym", "R10"), "RM2_DATA", "RM2_DOUT"))
+    track("R10", 39.0, 84.0, 1.5, 0.9)
+    fps.append(fp_0603("R11", "10k", 39.0, 89.0, 0, U("sym", "R11"), "RM2_DATA", "RM2_NIRQ"))
+    track("R11", 39.0, 89.0, 1.5, 0.9)
 
     # ---------------------------------------------- USB-C + ESD ------
-    # Receptacle on the NORTH board edge (cable exits away from the
-    # user). fp_usbc at rot=180 puts the mouth toward -Y and the pads
-    # south of centre, so the opening sits ~0.9mm off the edge.
+    # Receptacle on the NORTH edge (cable exits away from the user);
+    # rot=180 puts the mouth toward -Y with the pads south of it.
     usb_net = {"A1": "GND", "B12": "GND", "A12": "GND", "B1": "GND", "S1": "GND",
                "A4": "VBUS", "B9": "VBUS", "A9": "VBUS", "B4": "VBUS",
                "A5": "CC1", "B5": "CC2", "A6": "USB_DP", "B6": "USB_DP",
                "A7": "USB_DM", "B7": "USB_DM", "A8": None, "B8": None}
-    fps.append(fp_usbc("J1", 168.0, 5.0, 180, U("sym", "J1"), usb_net))
-    track_box("J1", 162.68, 173.32, 0.85, 10.27)
-    # ESD array sits between the connector and the MCU, on the D+/D- path.
-    fps.append(fp_sot23_5("U4", "USBLC6-2SC6", 152.0, 8.0, 0, U("sym", "U4"),
+    fps.append(fp_usbc("J1", 100.0, 5.0, 180, U("sym", "J1"), usb_net))
+    track_box("J1", 94.68, 105.32, 0.85, 10.27)
+    fps.append(fp_sot23_5("U4", "USBLC6-2SC6", 112.0, 5.0, 0, U("sym", "U4"),
                           {1: "USB_DM", 2: "GND", 3: "USB_DP", 4: "USB_DP",
                            5: "VBUS", 6: "USB_DM"}, npins=6))
-    track("U4", 152.0, 8.0, 1.7, 2.0)
-    fps.append(fp_0603("R1", "5.1k", 158.0, 13.0, 0, U("sym", "R1"), "CC1", "GND"))
-    track("R1", 158.0, 13.0, 1.5, 0.9)
-    fps.append(fp_0603("R2", "5.1k", 162.5, 13.0, 0, U("sym", "R2"), "CC2", "GND"))
-    track("R2", 162.5, 13.0, 1.5, 0.9)
+    track("U4", 112.0, 5.0, 1.7, 2.0)
+    fps.append(fp_0603("R1", "5.1k", 112.0, 10.0, 0, U("sym", "R1"), "CC1", "GND"))
+    track("R1", 112.0, 10.0, 1.5, 0.9)
+    fps.append(fp_0603("R2", "5.1k", 116.0, 10.0, 0, U("sym", "R2"), "CC2", "GND"))
+    track("R2", 116.0, 10.0, 1.5, 0.9)
 
     # ---------------------------------------------- RP2040 CORE ------
-    # U1 centre of the block. Pin sides (QFN-56): 1-14 west, 15-28
-    # south, 29-42 east, 43-56 north. So the matrix nets leave WEST
-    # toward the keys, QSPI + USB leave NORTH toward the flash and the
-    # USB block, and the crystal/SWD/RUN leave SOUTH. Support parts are
-    # placed on the side of U1 that their pins actually exit.
-    u1x, u1y = 150.0, 32.0
+    # QFN-56 pin sides: 1-14 west, 15-28 south, 29-42 east, 43-56 north.
+    # So the matrix nets leave WEST across the channel toward the keys,
+    # QSPI + USB leave NORTH, and crystal/SWD/RUN leave SOUTH. Support
+    # parts sit on whichever side of U1 their pins actually exit.
+    u1x, u1y = 97.0, 28.0
     rp_net = {n: netname for (n, _label, netname) in RP2040_PINOUT}
     rp_net[57] = "GND"
     fps.append(fp_rp2040("U1", u1x, u1y, U("sym", "U1"), rp_net))
     track("U1", u1x, u1y, 4.2, 4.2)
-    # QSPI flash: NORTH-WEST, straight off U1's QSPI pins (51-56, north).
-    fps.append(fp_flash8("U5", 139.0, 24.0, 0, U("sym", "U5"),
+    fps.append(fp_flash8("U5", 97.0, 18.0, 0, U("sym", "U5"),
                          {1: "QSPI_SS", 2: "QSPI_SD1", 3: "QSPI_SD2", 4: "GND",
                           5: "QSPI_SD0", 6: "QSPI_SCLK", 7: "QSPI_SD3", 8: "+3V3"}))
-    track("U5", 139.0, 24.0, 1.8, 1.3)
-    fps.append(fp_0603("C22", "100n", 139.0, 20.0, 0, U("sym", "C22"), "+3V3", "GND"))
-    track("C22", 139.0, 20.0, 1.5, 0.9)
-    # Crystal: SOUTH, at U1's XIN/XOUT (pins 20/21), load caps flanking.
-    fps.append(fp_crystal_smd("Y1", "12MHz", 150.0, 40.0, 0, U("sym", "Y1"), "XIN", "XOUT"))
-    track("Y1", 150.0, 40.0, 1.9, 1.55)
-    fps.append(fp_0603("C20", "18p", 144.5, 40.0, 0, U("sym", "C20"), "XIN", "GND"))
-    track("C20", 144.5, 40.0, 1.5, 0.9)
-    fps.append(fp_0603("C21", "18p", 155.5, 40.0, 0, U("sym", "C21"), "XOUT", "GND"))
-    track("C21", 155.5, 40.0, 1.5, 0.9)
-    # Decoupling farm: EAST of U1, on a strict 4.0 x 4.0mm grid so it
-    # reads as one block rather than a scatter. Row 1 = core supply,
-    # rows 2-3 = the per-IOVDD-pin 100nF set + ADC filter + RUN.
+    track("U5", 97.0, 18.0, 1.8, 1.3)
+    fps.append(fp_0603("C22", "100n", 91.0, 18.0, 0, U("sym", "C22"), "+3V3", "GND"))
+    track("C22", 91.0, 18.0, 1.5, 0.9)
+    fps.append(fp_crystal_smd("Y1", "12MHz", 97.0, 38.0, 0, U("sym", "Y1"), "XIN", "XOUT"))
+    track("Y1", 97.0, 38.0, 1.9, 1.55)
+    fps.append(fp_0603("C20", "18p", 91.5, 38.0, 0, U("sym", "C20"), "XIN", "GND"))
+    track("C20", 91.5, 38.0, 1.5, 0.9)
+    fps.append(fp_0603("C21", "18p", 102.5, 38.0, 0, U("sym", "C21"), "XOUT", "GND"))
+    track("C21", 102.5, 38.0, 1.5, 0.9)
+    # Decoupling farm: a dense 3 x 5 grid east of U1 (was 5 x 3 -- the
+    # taller, narrower shape is what lets the east column be 31mm wide
+    # instead of 48mm, and it still clears U1's courtyard by >3mm).
     decoupling = [
-        # (ref, value, net1, net2)
         ("C11", "1u",   "DVDD",      "GND"),
         ("C12", "100n", "DVDD",      "GND"),
         ("C13", "100n", "DVDD",      "GND"),
@@ -1270,82 +1270,80 @@ def build_pcb():
         ("C9",  "100n", "RUN",       "GND"),
     ]
     for idx, (ref, val, n1, n2) in enumerate(decoupling):
-        col, row = idx % 5, idx // 5
-        dx, dy = 161.0 + col * 4.0, 22.0 + row * 4.0
+        col, row = idx % 3, idx // 3
+        dx, dy = 106.0 + col * 4.0, 17.0 + row * 4.0
         fps.append(fp_0603(ref, val, dx, dy, 0, U("sym", ref), n1, n2))
         track(ref, dx, dy, 1.5, 0.9)
 
     # ---------------------------------------------- POWER ------------
-    # Left-to-right along the block = the actual power path:
+    # Row 1 is the power path read left-to-right:
     # VBUS -> D17 -> VSYS <- Q1 <- BAT+ , then VSYS -> U3 -> +3V3.
-    fps.append(fp_diode("D17", 140.0, 54.0, 0, "VSYS", "VBUS", U("sym", "D17"), val="B5819W"))
-    track("D17", 140.0, 54.0, 2.5, 1.15)
-    fps.append(fp_sot23("Q1", "DMG3415U", 148.0, 54.0, 0, U("sym", "Q1"),
+    fps.append(fp_diode("D17", 93.0, 50.0, 0, "VSYS", "VBUS", U("sym", "D17"), val="B5819W"))
+    track("D17", 93.0, 50.0, 2.5, 1.15)
+    fps.append(fp_sot23("Q1", "DMG3415U", 101.0, 50.0, 0, U("sym", "Q1"),
                         {1: "VBUS", 2: "BAT+", 3: "VSYS"}))
-    track("Q1", 148.0, 54.0, 1.7, 1.8)
-    fps.append(fp_sot23_5("U3", "AP2112K-3.3", 158.0, 54.0, 0, U("sym", "U3"),
+    track("Q1", 101.0, 50.0, 1.7, 1.8)
+    fps.append(fp_sot23_5("U3", "AP2112K-3.3", 110.0, 50.0, 0, U("sym", "U3"),
                           {1: "VSYS", 2: "GND", 3: "EN_LDO", 4: None, 5: "+3V3"}))
-    track("U3", 158.0, 54.0, 1.7, 2.0)
-    fps.append(fp_0603("C3", "1u", 165.0, 54.0, 0, U("sym", "C3"), "VSYS", "GND"))
-    track("C3", 165.0, 54.0, 1.5, 0.9)
-    fps.append(fp_0603("C4", "10u", 169.0, 54.0, 0, U("sym", "C4"), "+3V3", "GND"))
-    track("C4", 169.0, 54.0, 1.5, 0.9)
-    fps.append(fp_0603("R5", "100k", 173.0, 54.0, 0, U("sym", "R5"), "EN_LDO", "GND"))
-    track("R5", 173.0, 54.0, 1.5, 0.9)
+    track("U3", 110.0, 50.0, 1.7, 2.0)
+    fps.append(fp_0603("C3", "1u", 116.0, 50.0, 0, U("sym", "C3"), "VSYS", "GND"))
+    track("C3", 116.0, 50.0, 1.5, 0.9)
+    # Row 2: LDO enable pulldown, then the battery-sense divider (kept
+    # in POWER because it senses BAT+, on the east end nearest U1's
+    # ADC pin 38 which exits U1's east side).
+    for ref, val, n1, n2, px in [("R5", "100k", "EN_LDO", "GND", 93.0),
+                                 ("R6", "1M", "BAT+", "VBAT_SENSE", 99.0),
+                                 ("R7", "1M", "VBAT_SENSE", "GND", 103.0),
+                                 ("C5", "100n", "VBAT_SENSE", "GND", 107.0),
+                                 ("C4", "10u", "+3V3", "GND", 113.0)]:
+        fps.append(fp_0603(ref, val, px, 56.0, 0, U("sym", ref), n1, n2))
+        track(ref, px, 56.0, 1.5, 0.9)
     # Slide switch rotated onto the EAST board edge so the actuator is
-    # reachable from outside the case (fp_slide draws its lever toward
-    # local -Y; at rot=90 that becomes +X, i.e. out through the edge).
-    fps.append(fp_slide("SW17", 185.0, 60.0, 90, U("sym", "SW17"),
+    # reachable from outside a case (fp_slide's lever points local -Y;
+    # at rot=90 that becomes +X, i.e. out through the edge).
+    fps.append(fp_slide("SW17", 116.0, 63.0, 90, U("sym", "SW17"),
                         {1: "VSYS", 2: "EN_LDO", 3: "GND"}))
-    track("SW17", 185.0, 60.0, 5.3, 3.1, rot=90)
-    # Battery-sense divider -- kept in the POWER block (it senses BAT+)
-    # but on its east end, nearest U1's ADC pin 38 on U1's east side.
-    fps.append(fp_0603("R6", "1M", 165.0, 62.0, 0, U("sym", "R6"), "BAT+", "VBAT_SENSE"))
-    track("R6", 165.0, 62.0, 1.5, 0.9)
-    fps.append(fp_0603("R7", "1M", 169.0, 62.0, 0, U("sym", "R7"), "VBAT_SENSE", "GND"))
-    track("R7", 169.0, 62.0, 1.5, 0.9)
-    fps.append(fp_0603("C5", "100n", 173.0, 62.0, 0, U("sym", "C5"), "VBAT_SENSE", "GND"))
-    track("C5", 173.0, 62.0, 1.5, 0.9)
+    track("SW17", 116.0, 63.0, 5.3, 3.1, rot=90)
 
     # ------------------------------- CHARGER + INDICATORS + BATTERY --
-    # Row 1 = the charger proper, row 2 = the two LEDs side by side
-    # (so both indicators are together and equally visible) plus the
-    # battery connector.
-    fps.append(fp_0603("C1", "4.7u", 133.0, 82.0, 0, U("sym", "C1"), "VBUS", "GND"))
-    track("C1", 133.0, 82.0, 1.5, 0.9)
-    fps.append(fp_sot23_5("U2", "MCP73831", 140.0, 82.0, 0, U("sym", "U2"),
+    # Row 1 the charger proper, row 2 both LEDs side by side so the
+    # indicators are together, then the battery connector below.
+    for ref, val, n1, n2, px in [("C1", "4.7u", "VBUS", "GND", 93.0),
+                                 ("R3", "2.0k", "PROG", "GND", 107.0),
+                                 ("C2", "4.7u", "BAT+", "GND", 111.0)]:
+        fps.append(fp_0603(ref, val, px, 79.0, 0, U("sym", ref), n1, n2))
+        track(ref, px, 79.0, 1.5, 0.9)
+    fps.append(fp_sot23_5("U2", "MCP73831", 100.0, 79.0, 0, U("sym", "U2"),
                           {1: "STAT", 2: "GND", 3: "BAT+", 4: "VBUS", 5: "PROG"}))
-    track("U2", 140.0, 82.0, 1.7, 2.0)
-    fps.append(fp_0603("R3", "2.0k", 147.0, 82.0, 0, U("sym", "R3"), "PROG", "GND"))
-    track("R3", 147.0, 82.0, 1.5, 0.9)
-    fps.append(fp_0603("C2", "4.7u", 154.0, 82.0, 0, U("sym", "C2"), "BAT+", "GND"))
-    track("C2", 154.0, 82.0, 1.5, 0.9)
-    fps.append(fp_0603("R4", "1k", 140.0, 88.0, 0, U("sym", "R4"), "VBUS", "LED_A"))
-    track("R4", 140.0, 88.0, 1.5, 0.9)
-    fps.append(fp_0603("LED1", "CHG", 146.0, 88.0, 0, U("sym", "LED1"), "STAT", "LED_A", led=True))
-    track("LED1", 146.0, 88.0, 1.5, 0.9)
-    fps.append(fp_0603("R12", "330", 152.0, 88.0, 0, U("sym", "R12"), "STATUS_LED", "LED2_A"))
-    track("R12", 152.0, 88.0, 1.5, 0.9)
-    fps.append(fp_0603("LED2", "STATUS", 158.0, 88.0, 0, U("sym", "LED2"), "LED2_A", "GND", led=True))
-    track("LED2", 158.0, 88.0, 1.5, 0.9)
-    fps.append(fp_jst_sh("J2", 165.0, 88.0, 0, U("sym", "J2"), "BAT+", "GND"))
-    track("J2", 165.0, 88.0, 2.9, 3.28)
+    track("U2", 100.0, 79.0, 1.7, 2.0)
+    fps.append(fp_0603("R4", "1k", 93.0, 86.0, 0, U("sym", "R4"), "VBUS", "LED_A"))
+    track("R4", 93.0, 86.0, 1.5, 0.9)
+    fps.append(fp_0603("LED1", "CHG", 99.0, 86.0, 0, U("sym", "LED1"), "STAT", "LED_A", led=True))
+    track("LED1", 99.0, 86.0, 1.5, 0.9)
+    fps.append(fp_0603("R12", "330", 105.0, 86.0, 0, U("sym", "R12"), "STATUS_LED", "LED2_A"))
+    track("R12", 105.0, 86.0, 1.5, 0.9)
+    fps.append(fp_0603("LED2", "STATUS", 111.0, 86.0, 0, U("sym", "LED2"), "LED2_A", "GND", led=True))
+    track("LED2", 111.0, 86.0, 1.5, 0.9)
+    fps.append(fp_jst_sh("J2", 100.0, 93.0, 0, U("sym", "J2"), "BAT+", "GND"))
+    track("J2", 100.0, 93.0, 2.9, 3.28)
 
     # ---------------------------------------------- DEBUG ------------
-    # South strip, under the matrix and clear of it -- a natural place
-    # for things you poke with a probe or a paperclip.
-    fps.append(fp_swd_header("J3", 58.0, 98.0, 90, U("sym", "J3"), "SWCLK", "GND", "SWDIO"))
-    track("J3", 58.0, 98.0, 2.2, 4.6, rot=90)
-    fps.append(fp_btn6mm("SW18", "RESET", 72.0, 98.0, 0, U("sym", "SW18"), "RUN", "GND", side="B"))
-    track("SW18", 72.0, 98.0, 4.4, 3.5)
-    fps.append(fp_btn6mm("SW19", "BOOTSEL", 86.0, 98.0, 0, U("sym", "SW19"), "BOOTSEL", "GND", side="B"))
-    track("SW19", 86.0, 98.0, 4.4, 3.5)
-    fps.append(fp_0603("R9", "330", 95.0, 98.0, 0, U("sym", "R9"), "BOOTSEL", "QSPI_SS"))
-    track("R9", 95.0, 98.0, 1.5, 0.9)
+    # South strip under the matrix, beside the wireless block.
+    fps.append(fp_swd_header("J3", 51.0, 90.0, 90, U("sym", "J3"), "SWCLK", "GND", "SWDIO"))
+    track("J3", 51.0, 90.0, 2.2, 4.6, rot=90)
+    fps.append(fp_btn6mm("SW18", "RESET", 62.0, 90.0, 0, U("sym", "SW18"), "RUN", "GND", side="B"))
+    track("SW18", 62.0, 90.0, 4.4, 3.5)
+    fps.append(fp_btn6mm("SW19", "BOOTSEL", 73.0, 90.0, 0, U("sym", "SW19"), "BOOTSEL", "GND", side="B"))
+    track("SW19", 73.0, 90.0, 4.4, 3.5)
+    fps.append(fp_0603("R9", "330", 51.0, 84.0, 0, U("sym", "R9"), "BOOTSEL", "QSPI_SS"))
+    track("R9", 51.0, 84.0, 1.5, 0.9)
 
     # ---------------------------------------------- mounting holes ---
-    # Corners, deliberately outside every block.
-    for hi, (hx, hy) in enumerate([(8.0, 8.0), (182.0, 8.0), (8.0, 102.0), (182.0, 102.0)], start=1):
+    # Deliberately block-less, tucked into the leftover slivers: two on
+    # the west margin either side of the matrix, one in the top-right
+    # corner past the CC resistors, one in the POWER/CHARGER gap.
+    for hi, (hx, hy) in enumerate([(3.0, 3.0), (117.0, 3.0),
+                                   (3.0, 76.0), (117.0, 72.0)], start=1):
         fps.append(fp_hole(f"H{hi}", hx, hy))
         track(f"H{hi}", hx, hy, 2.4, 2.4)
 
@@ -1355,9 +1353,11 @@ def build_pcb():
     b = BOARD
     edge = (f'  (gr_rect (start {b["x1"]} {b["y1"]}) (end {b["x2"]} {b["y2"]}) '
             f'(stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "{NU("edge")}"))')
-    title = (f'  (gr_text "SMK Macro Pad -- 4x4 RP2040 + RM2 wireless (UNROUTED, VERIFY RF section)" '
-             f'(at 20 105) (layer "F.SilkS") (uuid "{NU("gt")}")\n'
-             f'    (effects (font (size 2 2) (thickness 0.3))))')
+    # Shortened and moved into the thin north strip above the matrix --
+    # the old text sat at y=105, off the bottom of the repacked board.
+    title = (f'  (gr_text "SMK MACRO PAD 4x4 -- RP2040 + RM2 (UNROUTED)" '
+             f'(at 8 4) (layer "F.SilkS") (uuid "{NU("gt")}")\n'
+             f'    (effects (font (size 2 2) (thickness 0.3)) (justify left)))')
     # RM2's own antenna is integrated inside the module; the keepout below is
     # genuinely empty board area west of U6, sized per the RM2 datasheet's
     # own "RF KEEP OUT" box (18.5mm x 14.5mm). Forbidding vias/pour there

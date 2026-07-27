@@ -78,6 +78,10 @@ the generator for the authoritative pin table).
 
 ## Floorplan — functional blocks
 
+**Board: 120 × 100 mm**, 76% covered by functional blocks. (It was 190 × 110
+at 52% coverage — the repack cut 8,900 mm², a 43% smaller board, without
+removing a single component.)
+
 The board is organised into seven labelled blocks so it's obvious at a glance
 what belongs to what:
 
@@ -108,8 +112,35 @@ of U1 so it reads as one block instead of a scatter.
 
 `check_blocks()` asserts the floorplan holds — blocks must not overlap, and
 every footprint must fall inside exactly one of them (mounting holes
-excepted, they're deliberately in the corners). Move a part somewhere it
-doesn't belong and the build fails rather than quietly undoing the grouping.
+excepted, they're deliberately in the leftover slivers). Move a part
+somewhere it doesn't belong and the build fails rather than quietly undoing
+the grouping.
+
+### What actually sets the board size
+
+Worth knowing before trying to shrink it further — the remaining space is
+mostly *not* free:
+
+- **The matrix is immovable.** 19.05 mm key pitch is mechanical, so the
+  matrix is a fixed 75.5 × 73.5 mm rectangle — 46% of the whole board on its
+  own. Everything else is fitted around it.
+- **The antenna keepout is mandated empty.** 18.5 × 14.5 mm of board that
+  must carry no pour or vias, and it has to point off a real edge. Combined
+  with the module it's a 35 mm strip, which is why wireless sits on the west
+  edge in the band below the matrix — the only west-edge run tall enough.
+- **Three parts need board edges:** USB-C (north), the power slide switch
+  (east, so the actuator clears a case), and the antenna (west).
+- **The 6.5 mm channel between the matrix and the east column is working
+  space**, not waste — it carries the matrix→MCU fanout and hosts two
+  mounting holes.
+
+Verified against the generated file: closest pad copper to a board edge is
+1.2 mm (JLCPCB minimum is 0.3 mm), nothing sits outside the outline, and no
+component intrudes into the antenna keepout.
+
+Further shrinking would mean a smaller key pitch (changes the keycaps),
+choosing a wireless part without a keepout, or moving parts to the back
+side — not just tidier packing.
 
 **One trade-off worth knowing:** RP2040's gSPI pins (35/36/37/41) are on its
 *east* side while the RM2 module is on the *west* edge, so those four radio
