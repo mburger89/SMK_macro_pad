@@ -3,3 +3,4 @@ __pycache__/
 *.lck
 *.zip
 .history/
+.git_broken/
