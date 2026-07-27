@@ -76,6 +76,67 @@ the generator for the authoritative pin table).
    Gerbers using KiCad's own bundled Python (needs `pcbnew`), the same way
    the keyboard project's `export_fab.py` does.
 
+## Fab limits — JLCPCB, 4-layer / 1oz outer copper
+
+Board Setup → Design Rules → Pre-defined Sizes is populated, so track widths
+and via sizes can be picked from the PCB editor's dropdowns while routing
+instead of typed each time. Everything below is sized against JLCPCB's
+**multilayer** minimums (0.09mm track/space, 0.25mm via pad, 0.15mm annular
+ring) — *not* the looser 2-layer numbers, since this is a 4-layer board.
+
+**Track widths** (current = IPC-2221 external, 1oz, 10 °C rise — all far
+above what this board draws; chosen for routability and fab margin, not
+current limits):
+
+| Width | Use | ≈ Current |
+|---|---|---|
+| 0.15 mm | fine escape — RP2040 QFN-56 0.4mm-pitch fanout | 0.6 A |
+| 0.25 mm | default signal (matches the Default netclass) | 0.85 A |
+| 0.40 mm | wide signal / short power hop | 1.2 A |
+| 0.60 mm | power rails: +3V3, VSYS | 1.6 A |
+| 1.00 mm | VBUS / BAT+ / charge path | 2.4 A |
+
+**Via sizes** (annular ring = (pad − drill)/2; all ≥ JLCPCB's 0.15mm
+multilayer minimum, and every drill is ≥0.20mm — JLCPCB's *preferred*
+minimum — so none lands in the 0.15–0.20mm tighter-tolerance band):
+
+| Pad / drill | Ring | Use |
+|---|---|---|
+| 0.50 / 0.20 mm | 0.15 mm | fine escape via near the QFN fanout |
+| 0.60 / 0.30 mm | 0.15 mm | default (matches the Default netclass) |
+| 0.80 / 0.40 mm | 0.20 mm | power via |
+| 1.00 / 0.50 mm | 0.25 mm | heavy power / GND stitching |
+
+No blind or buried vias anywhere — JLCPCB's standard service is through-hole
+only. (That constraint is exactly why the sister project dropped its
+chip-down CYW43439 for the RM2 module this board also uses.)
+
+Two DRC rules are set explicitly because **KiCad's own defaults are looser
+than JLCPCB**: `min_via_annular_width` (KiCad 0.10mm → 0.15mm) and the
+silkscreen minimums (KiCad 0.8mm text / 0.08mm stroke → 1.0mm / 0.15mm).
+Left at KiCad's defaults, DRC would pass geometry the fab then rejects. The
+silkscreen rules are additionally enforced in `smk_macropad.kicad_dru`,
+which survives a Board Setup reset where the project-file values wouldn't.
+
+`generate_macropad.py` asserts every preset clears the JLCPCB floor
+(`check_fab_limits()`), so an ill-advised edit fails the build loudly rather
+than silently shipping an unmanufacturable number.
+
+### The differential-pair preset is geometry only
+
+There's one diff-pair preset (0.20mm width / 0.15mm gap) for USB D+/D−, and
+it is deliberately **not** claimed to be 90 Ω. Real differential impedance
+depends on the finished stackup's dielectric heights and Er, which JLCPCB
+sets at build time — hitting 90 Ω ±10% needs their controlled-impedance
+service (available on 4+ layer orders) and/or a field solver. USB 2.0 Full
+Speed over a few cm on a board this size is very tolerant, so the pragmatic
+approach is a tight, length-matched pair over a solid reference plane, and
+only pay for controlled impedance if a board comes back failing enumeration.
+
+Source: [JLCPCB PCB capabilities](https://jlcpcb.com/capabilities/pcb-capabilities),
+via the sister project's vendored copy of that table (fetched 2026-07-25).
+Re-check the live page before ordering — JLCPCB revises these periodically.
+
 ## Verification status (read before fab)
 
 - RP2040 pinout/QFN-56 pad geometry, RM2 pinout/gSPI wiring/footprint,
@@ -99,6 +160,14 @@ the generator for the authoritative pin table).
 - Status LED (GPIO8) and battery-sense divider are this project's own
   additions (not present on the keyboard board) — straightforward, but
   unverified against a real assembled board.
+- Pre-defined track/via sizes: values are checked against JLCPCB's published
+  table (see above) and asserted in the generator. One format detail is worth
+  eyeballing on first open: KiCad reserves index 0 of each pre-defined list
+  for the dropdown's "use netclass value" row, which is why each list starts
+  with a zero entry. If Board Setup → Pre-defined Sizes shows a stray
+  `0.0000 mm` row instead of "netclass", drop the leading zeros in
+  `build_pro()` — harmless either way, but that's the one thing here I
+  couldn't verify without KiCad in front of me.
 
 ## Repo contents
 

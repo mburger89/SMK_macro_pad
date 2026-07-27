@@ -1369,6 +1369,118 @@ def build_pcb():
 '''
 
 # ============================================================ project ======
+# ---- JLCPCB fab capability floor for THIS board's order class -------------
+# This board is a 4-LAYER (multilayer) design with 1oz outer copper -- see the
+# stackup in build_pcb(). JLCPCB's minimums depend on BOTH the layer-count
+# class and the copper weight, so these numbers are specifically the
+# multilayer/1oz row, NOT the (looser) 2-layer/1oz row:
+#
+#   min track width    0.09 mm (3.5 mil)
+#   min copper spacing 0.09 mm (3.5 mil)
+#   min via drill      0.15 mm absolute / 0.20 mm PREFERRED (0.15-0.20 works
+#                      but with tighter tolerance + yield risk)
+#   min via diameter   0.25 mm (pad)
+#   min annular ring   0.15 mm (multilayer, 1oz)
+#   min hole-to-hole   0.20 mm
+#   min silkscreen     0.15 mm line width, 1.0 mm text height
+#
+# Source: https://jlcpcb.com/capabilities/pcb-capabilities, via the sister
+# project's own vendored copy of that table
+# (~/esp/SMK_Keyboard/.claude/skills/jlcpcb-dfm/references/jlcpcb-capabilities.md,
+# fetched 2026-07-25). Re-check the live page before ordering -- JLCPCB
+# revises these periodically.
+#
+# NOTE these are the "would JLCPCB reject the gerbers" FLOOR, not this
+# project's working targets. Every preset below deliberately sits above the
+# floor with real margin; check_fab_limits() asserts that, so an ill-advised
+# edit fails the build loudly instead of silently shipping an unmanufacturable
+# number.
+JLC = dict(
+    min_track_width=0.09,
+    min_clearance=0.09,
+    min_via_drill=0.20,      # the PREFERRED minimum, not the 0.15 absolute
+    min_via_diameter=0.25,
+    min_annular_ring=0.15,
+    min_hole_to_hole=0.20,
+    min_silk_text_height=1.0,
+    min_silk_line_width=0.15,
+)
+
+# ---- Pre-defined track widths (KiCad Board Setup -> Pre-defined Sizes) ----
+# These populate the PCB editor's track-width dropdown so a width can be
+# picked while routing instead of typed. Current ratings below are IPC-2221
+# external-layer, 1oz copper, 10 degC rise -- comfortably above anything this
+# board actually draws (RP2040 + RM2 + 16 keys, no RGB chain: the sister
+# keyboard's 2.12A per-key-RGB budget does NOT apply here), so these are
+# chosen for routability and JLCPCB margin rather than being current-limited.
+TRACK_WIDTHS = [
+    0.15,   # fine escape -- RP2040 QFN-56 0.4mm-pitch fanout   (~0.6A)
+    0.25,   # default signal, matches the Default netclass       (~0.85A)
+    0.40,   # wide signal / short power hop                      (~1.2A)
+    0.60,   # power rails: +3V3, VSYS                            (~1.6A)
+    1.00,   # VBUS / BAT+ / charge path                          (~2.4A)
+]
+
+# ---- Pre-defined via sizes: (pad diameter, drill) in mm ------------------
+# Annular ring = (diameter - drill) / 2, and every entry below keeps that at
+# or above JLCPCB's 0.15mm multilayer/1oz minimum (asserted in
+# check_fab_limits()). Drills are all >= 0.20mm, JLCPCB's *preferred* via
+# drill minimum, so none of these lands in the 0.15-0.20mm tighter-tolerance
+# band. No blind/buried vias anywhere -- JLCPCB's standard service is
+# through-hole only, which is exactly why the sister project abandoned its
+# chip-down CYW43439 (it needed HDI/via-in-pad) in favour of the RM2 module
+# this board also uses.
+VIA_SIZES = [
+    (0.50, 0.20),   # fine escape via, under/near the QFN fanout (ring 0.15)
+    (0.60, 0.30),   # default, matches the Default netclass      (ring 0.15)
+    (0.80, 0.40),   # power via                                  (ring 0.20)
+    (1.00, 0.50),   # heavy power / GND stitching                (ring 0.25)
+]
+
+# ---- Pre-defined differential pair geometry ------------------------------
+# The only real diff pair on this board is USB D+/D- (J1 -> U4 -> RP2040
+# pins 46/47). IMPORTANT, and deliberately understated: this is a GEOMETRY
+# preset, not a verified 90-ohm solution. Actual differential impedance
+# depends on the finished stackup's dielectric heights and Er, which JLCPCB
+# sets at build time -- hitting a real 90 ohm +/-10% requires their
+# controlled-impedance service (available on 4+ layer orders) and/or a field
+# solver, neither of which a geometry generator can substitute for. USB 2.0
+# Full Speed over the few cm of trace on a board this size is very tolerant,
+# so the pragmatic answer is: route it as a tight, length-matched pair with
+# a solid reference plane and don't pay for controlled impedance unless a
+# board comes back failing enumeration.
+# (width, gap, via_gap) in mm
+DIFF_PAIRS = [
+    (0.20, 0.15, 0.25),
+]
+
+def check_fab_limits():
+    """Assert every pre-defined size clears the JLCPCB floor for this board's
+    order class. Called from main() so a bad edit fails the build loudly."""
+    errs = []
+    for w in TRACK_WIDTHS:
+        if w < JLC["min_track_width"]:
+            errs.append(f"track width {w}mm < JLCPCB min {JLC['min_track_width']}mm")
+    for dia, drill in VIA_SIZES:
+        ring = (dia - drill) / 2
+        if dia < JLC["min_via_diameter"]:
+            errs.append(f"via dia {dia}mm < JLCPCB min {JLC['min_via_diameter']}mm")
+        if drill < JLC["min_via_drill"]:
+            errs.append(f"via drill {drill}mm < JLCPCB preferred min {JLC['min_via_drill']}mm")
+        if ring < JLC["min_annular_ring"] - 1e-9:
+            errs.append(f"via {dia}/{drill} annular ring {ring:.3f}mm "
+                        f"< JLCPCB min {JLC['min_annular_ring']}mm")
+    for w, gap, _vg in DIFF_PAIRS:
+        if w < JLC["min_track_width"]:
+            errs.append(f"diff pair width {w}mm < JLCPCB min {JLC['min_track_width']}mm")
+        if gap < JLC["min_clearance"]:
+            errs.append(f"diff pair gap {gap}mm < JLCPCB min {JLC['min_clearance']}mm")
+    if errs:
+        raise AssertionError("JLCPCB capability violations:\n  " + "\n  ".join(errs))
+    return (f"fab limits: {len(TRACK_WIDTHS)} track widths, {len(VIA_SIZES)} via sizes, "
+            f"{len(DIFF_PAIRS)} diff-pair preset(s) -- all clear JLCPCB "
+            f"multilayer/1oz minimums")
+
 def build_pro():
     return json.dumps({
         "board": {
@@ -1378,13 +1490,41 @@ def build_pro():
                     "text_height": 1.0, "text_width": 1.0, "text_thickness": 0.15,
                     "line_thickness": 0.15,
                 },
+                # DRC floor -- JLCPCB's published minimums for this board's
+                # order class (4-layer, 1oz outer). See the JLC dict above for
+                # the source. Values KiCad would otherwise default to something
+                # looser than JLCPCB (annular ring, silkscreen text) are set
+                # explicitly here rather than left to KiCad's defaults.
                 "rules": {
-                    "min_clearance": 0.09,
+                    "min_clearance": JLC["min_clearance"],
                     "min_copper_edge_clearance": 0.3,
                     "min_hole_clearance": 0.20,
-                    "min_track_width": 0.09,
-                    "min_via_diameter": 0.25,
+                    "min_hole_to_hole": 0.25,      # JLC floor is 0.20; keep margin
+                    "min_track_width": JLC["min_track_width"],
+                    "min_through_hole_diameter": 0.3,
+                    "min_via_diameter": JLC["min_via_diameter"],
+                    # KiCad's own default here is 0.10mm, which is BELOW
+                    # JLCPCB's 0.15mm multilayer/1oz annular minimum -- left
+                    # alone, DRC would happily pass vias the fab then rejects.
+                    "min_via_annular_width": JLC["min_annular_ring"],
+                    # Likewise: KiCad defaults to 0.8mm text / 0.08mm stroke,
+                    # both under JLCPCB's silkscreen minimums. The .kicad_dru
+                    # enforces these too (belt and braces -- the .dru survives
+                    # a Board Setup reset, these values don't).
+                    "min_text_height": JLC["min_silk_text_height"],
+                    "min_text_thickness": JLC["min_silk_line_width"],
                 },
+                # Pre-defined sizes -- these are what populate the track-width
+                # and via-size dropdowns in the PCB editor while routing.
+                # KiCad reserves index 0 of each list for the "use netclass
+                # value" entry the dropdown shows at the top, hence the
+                # leading zeros; the real presets follow.
+                "track_widths": [0.0] + TRACK_WIDTHS,
+                "via_dimensions": ([{"diameter": 0.0, "drill": 0.0}] +
+                                   [{"diameter": d, "drill": dr} for d, dr in VIA_SIZES]),
+                "diff_pair_dimensions": ([{"width": 0.0, "gap": 0.0, "via_gap": 0.0}] +
+                                         [{"width": w, "gap": g, "via_gap": vg}
+                                          for w, g, vg in DIFF_PAIRS]),
             },
             "layer_presets": [], "viewports": [],
         },
@@ -1461,6 +1601,7 @@ def check_overlaps():
 # ============================================================ main =========
 def main():
     FPBOX.clear()
+    print(check_fab_limits())
     sch = build_schematic()
     pcb = build_pcb()
     pro = build_pro()
