@@ -14,7 +14,7 @@
   (property "Description" "" (at 0 0 0) (layer "F.Fab") (hide yes) (uuid "483af543-fc01-57c7-b715-0067e10a8498")
     (effects (font (size 1.27 1.27))))
   (attr exclude_from_pos_files exclude_from_bom)
-    (pad "" np_thru_hole circle (at 0 0) (size 2.4 2.4) (drill 2.4) (layers "F&B.Cu" "*.Mask") (uuid "e2370c8e-9144-57b5-b3d6-e60070193c72"))
+    (pad "" np_thru_hole circle (at 0 0) (size 2.4 2.4) (drill 2.4) (layers "F&B.Cu" "*.Mask") (uuid "1be28146-5186-54dd-8c36-01f7014e8ecc"))
     (fp_circle (center 0 0) (end 2.3 0) (stroke (width 0.15) (type solid)) (fill none) (layer "F.SilkS") (uuid "79945a77-87c7-5c10-b6c5-427834101393"))
     (fp_circle (center 0 0) (end 2.4 0) (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd") (uuid "0161891e-fad9-56b5-89d2-f4391531c005"))
   )

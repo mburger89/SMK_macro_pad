@@ -236,6 +236,62 @@ def track_box(ref, xlo, xhi, ylo, yhi):
     -9.7..+7.9mm in X, not +-9.7) -- pass the real absolute bounds."""
     FPBOX.append((ref, (xlo + xhi) / 2, (ylo + yhi) / 2, (xhi - xlo) / 2, (yhi - ylo) / 2))
 
+
+# ---- functional-block annotation -----------------------------------------
+# Drawn on Cmts.User: a DOCUMENTATION layer. It is not copper, not
+# silkscreen, and not plotted into the fab outputs, so these boxes make the
+# layout readable in the editor without adding a single new DRC violation or
+# changing the manufactured board in any way. (Putting them on F.SilkS would
+# have meant real ink on the PCB and a fresh crop of silk-overlap errors.)
+def build_blocks(blocks):
+    out = []
+    for name, x0, y0, x1, y1 in blocks:
+        out.append(
+            f'  (gr_rect (start {x0:g} {y0:g}) (end {x1:g} {y1:g}) '
+            f'(stroke (width 0.15) (type dash)) (fill none) (layer "Cmts.User") '
+            f'(uuid "{NU("blockrect", name)}"))')
+        out.append(
+            f'  (gr_text "{name}" (at {x0 + 1.5:g} {y0 + 2.5:g}) (layer "Cmts.User") '
+            f'(uuid "{NU("blocktext", name)}")\n'
+            f'    (effects (font (size 2 2) (thickness 0.3)) (justify left)))')
+    return "\n".join(out) + "\n"
+
+
+def check_blocks(blocks):
+    """Assert the floorplan actually holds: blocks must not overlap each
+    other, and every placed footprint must sit inside exactly one block
+    (mounting holes excepted -- they live in the corners on purpose).
+
+    This is what stops the 'clustering' from silently decaying the next time
+    a part is moved: put a component in the wrong place and the build fails.
+    """
+    errs = []
+    for i in range(len(blocks)):
+        n1, ax0, ay0, ax1, ay1 = blocks[i]
+        for j in range(i + 1, len(blocks)):
+            n2, bx0, by0, bx1, by1 = blocks[j]
+            if ax0 < bx1 and bx0 < ax1 and ay0 < by1 and by0 < ay1:
+                errs.append("blocks overlap: {!r} and {!r}".format(n1, n2))
+    for ref, cx, cy, hx, hy in FPBOX:
+        if ref.startswith("H"):
+            continue  # mounting holes are intentionally outside the blocks
+        inside = [n for (n, x0, y0, x1, y1) in blocks
+                  if cx - hx >= x0 - 1e-6 and cx + hx <= x1 + 1e-6
+                  and cy - hy >= y0 - 1e-6 and cy + hy <= y1 + 1e-6]
+        if not inside:
+            near = [(n, round(max(x0 - (cx - hx), (cx + hx) - x1,
+                                  y0 - (cy - hy), (cy + hy) - y1), 2))
+                    for (n, x0, y0, x1, y1) in blocks]
+            worst = min(near, key=lambda t: t[1])
+            errs.append("{} at ({:g},{:g}) is not fully inside any block "
+                        "(closest {!r}, overhangs by {}mm)".format(
+                            ref, cx, cy, worst[0], worst[1]))
+        elif len(inside) > 1:
+            errs.append("{} sits in multiple blocks: {}".format(ref, inside))
+    if errs:
+        raise AssertionError("floorplan violations:\n  " + "\n  ".join(errs))
+    return "floorplan: {} blocks, no overlaps, every component contained".format(len(blocks))
+
 # ---- Gateron KS-33 hot-swap socket footprint (pads on back copper) --------
 def fp_gateron(ref, x, y, n_pad1, n_pad2, path_uuid):
     s = fp_header("kbd:SW_Gateron_KS33_HS", ref, "KS-2P02B01-02", x, y, 0,
@@ -1088,17 +1144,52 @@ BOARD = dict(x1=0.0, y1=0.0, x2=190.0, y2=110.0)
 def build_pcb():
     fps = []
 
-    # ---- Wireless: Raspberry Pi RM2 module -- west edge, keepout to board
-    # edge (see fp_rm2 comment: local -X is the keepout side, no rot param).
+    # ================================================================
+    # FLOORPLAN -- the board is organised into labelled functional
+    # blocks so it is obvious at a glance what belongs to what. Each
+    # block below is (name, x0, y0, x1, y1); build_blocks() draws the
+    # rectangle + caption on Cmts.User, a DOCUMENTATION layer, so the
+    # grouping is visible in the editor without adding any copper,
+    # silkscreen or fab output (and therefore without adding a single
+    # new DRC violation).
+    #
+    # Every component is placed inside exactly one block, and the
+    # blocks are verified non-overlapping + component-containment is
+    # asserted in check_blocks(). Ordering roughly follows signal
+    # flow: USB in at the north edge, power down the east side,
+    # MCU centre-east feeding the matrix to its west, wireless on the
+    # far west edge with its antenna pointing off-board.
+    # ================================================================
+    BLOCKS = [
+        ("WIRELESS -- RM2 module (gSPI)",        17.0,  39.0,  44.0,  61.0),
+        ("4x4 KEY MATRIX -- COL2ROW",            44.0,  10.0, 122.0,  87.0),
+        # East edge kept at 176 so the block box stops short of mounting
+        # hole H2 at (182,8) -- the holes are deliberately block-less.
+        ("USB-C + ESD",                         145.0,   0.4, 176.0,  16.0),
+        ("RP2040 CORE -- flash, xtal, decoupl.", 133.0,  17.0, 181.5,  43.5),
+        ("POWER -- mux, LDO, switch, VBAT sense",134.0,  49.0, 189.0,  67.0),
+        ("CHARGER + INDICATORS + BATTERY",       128.0,  77.0, 186.0,  93.0),
+        ("DEBUG -- SWD, RESET, BOOTSEL",          51.0,  93.0, 100.0, 104.0),
+    ]
+
+    # ---------------------------------------------- WIRELESS ----------
+    # RM2 on the far west edge with its integrated antenna pointing
+    # off-board (fp_rm2's local -X is the keepout side, no rot param).
+    # Trade-off worth knowing: RP2040's gSPI pins (35/36/37/41) are on
+    # its EAST side while this module is west, so those 4 nets take a
+    # long trip. Keeping the matrix pins (U1's west side) facing the
+    # keys is the better trade for 8 matrix nets vs 4 radio nets, and
+    # an antenna wants a board edge away from everything else.
     rm2_x, rm2_y = 27.25, 50.0
     fps.append(fp_rm2("U6", rm2_x, rm2_y, U("sym", "U6")))
     track("U6", rm2_x, rm2_y, 8.55, 7.55)
+    # gSPI isolation resistors, hard against the module's pin rows.
     fps.append(fp_0603("R10", "470", 39.0, 44.0, 0, U("sym", "R10"), "RM2_DATA", "RM2_DOUT"))
     track("R10", 39.0, 44.0, 1.5, 0.9)
-    fps.append(fp_0603("R11", "10k", 39.0, 47.5, 0, U("sym", "R11"), "RM2_DATA", "RM2_NIRQ"))
-    track("R11", 39.0, 47.5, 1.5, 0.9)
+    fps.append(fp_0603("R11", "10k", 39.0, 48.0, 0, U("sym", "R11"), "RM2_DATA", "RM2_NIRQ"))
+    track("R11", 39.0, 48.0, 1.5, 0.9)
 
-    # ---- keys + diodes: 4x4, KX0/KY0 chosen to clear the RM2 keepout ----
+    # ---------------------------------------------- KEY MATRIX -------
     KX0, KY0 = 55.0, 20.0
     def key_xy(r, c):
         return (KX0 + c * PITCH, KY0 + r * PITCH)
@@ -1107,138 +1198,159 @@ def build_pcb():
         n_sw = f"N_R{r}C{c}"
         fps.append(fp_gateron(f"SW{i+1}", x, y, n_sw, f"COL{c}", U("sym", f"SW{i+1}")))
         track_box(f"SW{i+1}", x - 9.7, x + 7.9, y - 7.5, y + 7.5)  # real (asymmetric) back courtyard
+        # Each key's diode tucks under its own switch -- the intentional
+        # per-key overlap inherited from the sister keyboard project.
         fps.append(fp_diode(f"D{i+1}", x - 8.5, y + 1.0, 270, f"ROW{r}", n_sw, U("sym", f"D{i+1}")))
         track(f"D{i+1}", x - 8.5, y + 1.0, 2.5, 1.15)
 
-    # ---- MCU (RP2040 chip-down) + minimum system ----
-    u1x, u1y = 140.0, 30.0
-    rp_net = {n: netname for (n, _label, netname) in RP2040_PINOUT}
-    rp_net[57] = "GND"
-    fps.append(fp_rp2040("U1", u1x, u1y, U("sym", "U1"), rp_net))
-    track("U1", u1x, u1y, 4.2, 4.2)
-
-    fps.append(fp_0603("C11", "1u", 145.25, 23.5, 0, U("sym", "C11"), "DVDD", "GND"))
-    track("C11", 145.25, 23.5, 1.5, 0.9)
-    fps.append(fp_0603("C12", "100n", 149.25, 23.5, 0, U("sym", "C12"), "DVDD", "GND"))
-    track("C12", 149.25, 23.5, 1.5, 0.9)
-    fps.append(fp_0603("C13", "100n", 153.25, 32.0, 0, U("sym", "C13"), "DVDD", "GND"))
-    track("C13", 153.25, 32.0, 1.5, 0.9)
-    fps.append(fp_0603("C10", "1u", 157.25, 23.5, 0, U("sym", "C10"), "VREG_VIN", "GND"))
-    track("C10", 157.25, 23.5, 1.5, 0.9)
-    fps.append(fp_0603("C7", "10u", 161.25, 23.5, 0, U("sym", "C7"), "+3V3", "GND"))
-    track("C7", 161.25, 23.5, 1.5, 0.9)
-    fps.append(fp_0603("C14", "100n", 165.25, 23.5, 0, U("sym", "C14"), "+3V3", "GND"))
-    track("C14", 165.25, 23.5, 1.5, 0.9)
-    fps.append(fp_0603("C15", "100n", 152.25, 38.0, 0, U("sym", "C15"), "+3V3", "GND"))
-    track("C15", 152.25, 38.0, 1.5, 0.9)
-    fps.append(fp_0603("C16", "100n", 156.25, 38.0, 0, U("sym", "C16"), "+3V3", "GND"))
-    track("C16", 156.25, 38.0, 1.5, 0.9)
-    fps.append(fp_0603("C17", "100n", 159.25, 41.5, 0, U("sym", "C17"), "+3V3", "GND"))
-    track("C17", 159.25, 41.5, 1.5, 0.9)
-    fps.append(fp_0603("C18", "100n", 153.75, 41.5, 0, U("sym", "C18"), "+3V3", "GND"))
-    track("C18", 153.75, 41.5, 1.5, 0.9)
-    fps.append(fp_0603("C19", "100n", 163.25, 41.5, 0, U("sym", "C19"), "+3V3", "GND"))
-    track("C19", 163.25, 41.5, 1.5, 0.9)
-    fps.append(fp_0603("FB1", "ferrite", 157.45, 35.5, 0, U("sym", "FB1"), "+3V3", "ADC_AVDD"))
-    track("FB1", 157.45, 35.5, 1.5, 0.9)
-    fps.append(fp_0603("C6", "100n", 154.2, 35.5, 0, U("sym", "C6"), "ADC_AVDD", "GND"))
-    track("C6", 154.2, 35.5, 1.5, 0.9)
-    fps.append(fp_crystal_smd("Y1", "12MHz", 149.25, 29.0, 0, U("sym", "Y1"), "XIN", "XOUT"))
-    track("Y1", 149.25, 29.0, 1.9, 1.55)
-    fps.append(fp_0603("C20", "18p", 146.75, 25.5, 0, U("sym", "C20"), "XIN", "GND"))
-    track("C20", 146.75, 25.5, 1.5, 0.9)
-    fps.append(fp_0603("C21", "18p", 151.75, 25.5, 0, U("sym", "C21"), "XOUT", "GND"))
-    track("C21", 151.75, 25.5, 1.5, 0.9)
-    fps.append(fp_flash8("U5", 135.05, 23.0, 0, U("sym", "U5"),
-                         {1: "QSPI_SS", 2: "QSPI_SD1", 3: "QSPI_SD2", 4: "GND",
-                          5: "QSPI_SD0", 6: "QSPI_SCLK", 7: "QSPI_SD3", 8: "+3V3"}))
-    track("U5", 135.05, 23.0, 1.8, 1.3)
-    fps.append(fp_0603("C22", "100n", 139.5, 21.0, 0, U("sym", "C22"), "+3V3", "GND"))
-    track("C22", 139.5, 21.0, 1.5, 0.9)
-    fps.append(fp_0603("R8", "1k", 169.25, 23.5, 0, U("sym", "R8"), "RUN", "+3V3"))
-    track("R8", 169.25, 23.5, 1.5, 0.9)
-    fps.append(fp_0603("C9", "100n", 173.25, 23.5, 0, U("sym", "C9"), "RUN", "GND"))
-    track("C9", 173.25, 23.5, 1.5, 0.9)
-
-    # ---- SWD header + RESET/BOOTSEL buttons -- placed south of the matrix,
-    # in the empty strip between the matrix's real bottom edge (~86.7) and
-    # the battery connector/mounting holes near the board's bottom edge.
-    fps.append(fp_swd_header("J3", 60.0, 96.0, 90, U("sym", "J3"), "SWCLK", "GND", "SWDIO"))
-    track("J3", 60.0, 96.0, 2.2, 4.6, rot=90)
-    fps.append(fp_btn6mm("SW18", "RESET", 72.0, 96.0, 0, U("sym", "SW18"), "RUN", "GND", side="B"))
-    track("SW18", 72.0, 96.0, 4.4, 3.5)
-    fps.append(fp_btn6mm("SW19", "BOOTSEL", 84.0, 96.0, 0, U("sym", "SW19"), "BOOTSEL", "GND", side="B"))
-    track("SW19", 84.0, 96.0, 4.4, 3.5)
-    fps.append(fp_0603("R9", "330", 84.0, 103.0, 0, U("sym", "R9"), "BOOTSEL", "QSPI_SS"))
-    track("R9", 84.0, 103.0, 1.5, 0.9)
-
-    # ---- power path: mux, LDO, slide switch, VBAT sense ----
-    fps.append(fp_sot23_5("U3", "AP2112K-3.3", 150.0, 55.0, 0, U("sym", "U3"),
-                          {1: "VSYS", 2: "GND", 3: "EN_LDO", 4: None, 5: "+3V3"}))
-    track("U3", 150.0, 55.0, 1.7, 2.0)
-    fps.append(fp_sot23("Q1", "DMG3415U", 150.0, 62.0, 0, U("sym", "Q1"),
-                        {1: "VBUS", 2: "BAT+", 3: "VSYS"}))
-    track("Q1", 150.0, 62.0, 1.7, 1.8)
-    fps.append(fp_diode("D17", 144.0, 62.0, 0, "VSYS", "VBUS", U("sym", "D17"), val="B5819W"))
-    track("D17", 144.0, 62.0, 2.5, 1.15)
-    fps.append(fp_slide("SW17", 130.0, 55.0, 0, U("sym", "SW17"),
-                        {1: "VSYS", 2: "EN_LDO", 3: "GND"}))
-    track("SW17", 130.0, 55.0, 5.3, 3.1)
-    fps.append(fp_0603("R5", "100k", 130.0, 62.0, 0, U("sym", "R5"), "EN_LDO", "GND"))
-    track("R5", 130.0, 62.0, 1.5, 0.9)
-    fps.append(fp_0603("C3", "1u", 156.0, 55.0, 0, U("sym", "C3"), "VSYS", "GND"))
-    track("C3", 156.0, 55.0, 1.5, 0.9)
-    fps.append(fp_0603("C4", "10u", 162.0, 55.0, 0, U("sym", "C4"), "+3V3", "GND"))
-    track("C4", 162.0, 55.0, 1.5, 0.9)
-    fps.append(fp_0603("R6", "1M", 168.0, 55.0, 0, U("sym", "R6"), "BAT+", "VBAT_SENSE"))
-    track("R6", 168.0, 55.0, 1.5, 0.9)
-    fps.append(fp_0603("R7", "1M", 168.0, 60.0, 0, U("sym", "R7"), "VBAT_SENSE", "GND"))
-    track("R7", 168.0, 60.0, 1.5, 0.9)
-    fps.append(fp_0603("C5", "100n", 168.0, 65.0, 0, U("sym", "C5"), "VBAT_SENSE", "GND"))
-    track("C5", 168.0, 65.0, 1.5, 0.9)
-
-    # ---- status LED ----
-    fps.append(fp_0603("R12", "330", 168.0, 70.0, 0, U("sym", "R12"), "STATUS_LED", "LED2_A"))
-    track("R12", 168.0, 70.0, 1.5, 0.9)
-    fps.append(fp_0603("LED2", "STATUS", 174.0, 70.0, 0, U("sym", "LED2"), "LED2_A", "GND", led=True))
-    track("LED2", 174.0, 70.0, 1.5, 0.9)
-
-    # ---- USB + charger ----
+    # ---------------------------------------------- USB-C + ESD ------
+    # Receptacle on the NORTH board edge (cable exits away from the
+    # user). fp_usbc at rot=180 puts the mouth toward -Y and the pads
+    # south of centre, so the opening sits ~0.9mm off the edge.
     usb_net = {"A1": "GND", "B12": "GND", "A12": "GND", "B1": "GND", "S1": "GND",
                "A4": "VBUS", "B9": "VBUS", "A9": "VBUS", "B4": "VBUS",
                "A5": "CC1", "B5": "CC2", "A6": "USB_DP", "B6": "USB_DP",
                "A7": "USB_DM", "B7": "USB_DM", "A8": None, "B8": None}
-    fps.append(fp_usbc("J1", 178.0, 80.0, 180, U("sym", "J1"), usb_net))
-    track("J1", 178.0, 80.0, 5.32, 5.27, rot=180)
-    fps.append(fp_sot23_5("U4", "USBLC6-2SC6", 160.0, 80.0, 0, U("sym", "U4"),
+    fps.append(fp_usbc("J1", 168.0, 5.0, 180, U("sym", "J1"), usb_net))
+    track_box("J1", 162.68, 173.32, 0.85, 10.27)
+    # ESD array sits between the connector and the MCU, on the D+/D- path.
+    fps.append(fp_sot23_5("U4", "USBLC6-2SC6", 152.0, 8.0, 0, U("sym", "U4"),
                           {1: "USB_DM", 2: "GND", 3: "USB_DP", 4: "USB_DP",
                            5: "VBUS", 6: "USB_DM"}, npins=6))
-    track("U4", 160.0, 80.0, 1.7, 2.0)
-    fps.append(fp_0603("R1", "5.1k", 168.0, 74.0, 0, U("sym", "R1"), "CC1", "GND"))
-    track("R1", 168.0, 74.0, 1.5, 0.9)
-    fps.append(fp_0603("R2", "5.1k", 168.0, 86.0, 0, U("sym", "R2"), "CC2", "GND"))
-    track("R2", 168.0, 86.0, 1.5, 0.9)
-    fps.append(fp_sot23_5("U2", "MCP73831", 135.0, 80.0, 0, U("sym", "U2"),
-                          {1: "STAT", 2: "GND", 3: "BAT+", 4: "VBUS", 5: "PROG"}))
-    track("U2", 135.0, 80.0, 1.7, 2.0)
-    fps.append(fp_0603("R3", "2.0k", 135.0, 87.0, 0, U("sym", "R3"), "PROG", "GND"))
-    track("R3", 135.0, 87.0, 1.5, 0.9)
-    fps.append(fp_0603("C1", "4.7u", 128.0, 80.0, 0, U("sym", "C1"), "VBUS", "GND"))
-    track("C1", 128.0, 80.0, 1.5, 0.9)
-    fps.append(fp_0603("C2", "4.7u", 142.0, 87.0, 0, U("sym", "C2"), "BAT+", "GND"))
-    track("C2", 142.0, 87.0, 1.5, 0.9)
-    fps.append(fp_0603("R4", "1k", 128.0, 87.0, 0, U("sym", "R4"), "VBUS", "LED_A"))
-    track("R4", 128.0, 87.0, 1.5, 0.9)
-    fps.append(fp_0603("LED1", "CHG", 122.0, 87.0, 0, U("sym", "LED1"), "STAT", "LED_A", led=True))
-    track("LED1", 122.0, 87.0, 1.5, 0.9)
-    fps.append(fp_jst_sh("J2", 100.0, 105.0, 0, U("sym", "J2"), "BAT+", "GND"))
-    track("J2", 100.0, 105.0, 2.9, 3.28)
+    track("U4", 152.0, 8.0, 1.7, 2.0)
+    fps.append(fp_0603("R1", "5.1k", 158.0, 13.0, 0, U("sym", "R1"), "CC1", "GND"))
+    track("R1", 158.0, 13.0, 1.5, 0.9)
+    fps.append(fp_0603("R2", "5.1k", 162.5, 13.0, 0, U("sym", "R2"), "CC2", "GND"))
+    track("R2", 162.5, 13.0, 1.5, 0.9)
 
-    # ---- mounting holes ----
+    # ---------------------------------------------- RP2040 CORE ------
+    # U1 centre of the block. Pin sides (QFN-56): 1-14 west, 15-28
+    # south, 29-42 east, 43-56 north. So the matrix nets leave WEST
+    # toward the keys, QSPI + USB leave NORTH toward the flash and the
+    # USB block, and the crystal/SWD/RUN leave SOUTH. Support parts are
+    # placed on the side of U1 that their pins actually exit.
+    u1x, u1y = 150.0, 32.0
+    rp_net = {n: netname for (n, _label, netname) in RP2040_PINOUT}
+    rp_net[57] = "GND"
+    fps.append(fp_rp2040("U1", u1x, u1y, U("sym", "U1"), rp_net))
+    track("U1", u1x, u1y, 4.2, 4.2)
+    # QSPI flash: NORTH-WEST, straight off U1's QSPI pins (51-56, north).
+    fps.append(fp_flash8("U5", 139.0, 24.0, 0, U("sym", "U5"),
+                         {1: "QSPI_SS", 2: "QSPI_SD1", 3: "QSPI_SD2", 4: "GND",
+                          5: "QSPI_SD0", 6: "QSPI_SCLK", 7: "QSPI_SD3", 8: "+3V3"}))
+    track("U5", 139.0, 24.0, 1.8, 1.3)
+    fps.append(fp_0603("C22", "100n", 139.0, 20.0, 0, U("sym", "C22"), "+3V3", "GND"))
+    track("C22", 139.0, 20.0, 1.5, 0.9)
+    # Crystal: SOUTH, at U1's XIN/XOUT (pins 20/21), load caps flanking.
+    fps.append(fp_crystal_smd("Y1", "12MHz", 150.0, 40.0, 0, U("sym", "Y1"), "XIN", "XOUT"))
+    track("Y1", 150.0, 40.0, 1.9, 1.55)
+    fps.append(fp_0603("C20", "18p", 144.5, 40.0, 0, U("sym", "C20"), "XIN", "GND"))
+    track("C20", 144.5, 40.0, 1.5, 0.9)
+    fps.append(fp_0603("C21", "18p", 155.5, 40.0, 0, U("sym", "C21"), "XOUT", "GND"))
+    track("C21", 155.5, 40.0, 1.5, 0.9)
+    # Decoupling farm: EAST of U1, on a strict 4.0 x 4.0mm grid so it
+    # reads as one block rather than a scatter. Row 1 = core supply,
+    # rows 2-3 = the per-IOVDD-pin 100nF set + ADC filter + RUN.
+    decoupling = [
+        # (ref, value, net1, net2)
+        ("C11", "1u",   "DVDD",      "GND"),
+        ("C12", "100n", "DVDD",      "GND"),
+        ("C13", "100n", "DVDD",      "GND"),
+        ("C10", "1u",   "VREG_VIN",  "GND"),
+        ("C7",  "10u",  "+3V3",      "GND"),
+        ("C14", "100n", "+3V3",      "GND"),
+        ("C15", "100n", "+3V3",      "GND"),
+        ("C16", "100n", "+3V3",      "GND"),
+        ("C17", "100n", "+3V3",      "GND"),
+        ("C18", "100n", "+3V3",      "GND"),
+        ("C19", "100n", "+3V3",      "GND"),
+        ("FB1", "ferrite", "+3V3",   "ADC_AVDD"),
+        ("C6",  "100n", "ADC_AVDD",  "GND"),
+        ("R8",  "1k",   "RUN",       "+3V3"),
+        ("C9",  "100n", "RUN",       "GND"),
+    ]
+    for idx, (ref, val, n1, n2) in enumerate(decoupling):
+        col, row = idx % 5, idx // 5
+        dx, dy = 161.0 + col * 4.0, 22.0 + row * 4.0
+        fps.append(fp_0603(ref, val, dx, dy, 0, U("sym", ref), n1, n2))
+        track(ref, dx, dy, 1.5, 0.9)
+
+    # ---------------------------------------------- POWER ------------
+    # Left-to-right along the block = the actual power path:
+    # VBUS -> D17 -> VSYS <- Q1 <- BAT+ , then VSYS -> U3 -> +3V3.
+    fps.append(fp_diode("D17", 140.0, 54.0, 0, "VSYS", "VBUS", U("sym", "D17"), val="B5819W"))
+    track("D17", 140.0, 54.0, 2.5, 1.15)
+    fps.append(fp_sot23("Q1", "DMG3415U", 148.0, 54.0, 0, U("sym", "Q1"),
+                        {1: "VBUS", 2: "BAT+", 3: "VSYS"}))
+    track("Q1", 148.0, 54.0, 1.7, 1.8)
+    fps.append(fp_sot23_5("U3", "AP2112K-3.3", 158.0, 54.0, 0, U("sym", "U3"),
+                          {1: "VSYS", 2: "GND", 3: "EN_LDO", 4: None, 5: "+3V3"}))
+    track("U3", 158.0, 54.0, 1.7, 2.0)
+    fps.append(fp_0603("C3", "1u", 165.0, 54.0, 0, U("sym", "C3"), "VSYS", "GND"))
+    track("C3", 165.0, 54.0, 1.5, 0.9)
+    fps.append(fp_0603("C4", "10u", 169.0, 54.0, 0, U("sym", "C4"), "+3V3", "GND"))
+    track("C4", 169.0, 54.0, 1.5, 0.9)
+    fps.append(fp_0603("R5", "100k", 173.0, 54.0, 0, U("sym", "R5"), "EN_LDO", "GND"))
+    track("R5", 173.0, 54.0, 1.5, 0.9)
+    # Slide switch rotated onto the EAST board edge so the actuator is
+    # reachable from outside the case (fp_slide draws its lever toward
+    # local -Y; at rot=90 that becomes +X, i.e. out through the edge).
+    fps.append(fp_slide("SW17", 185.0, 60.0, 90, U("sym", "SW17"),
+                        {1: "VSYS", 2: "EN_LDO", 3: "GND"}))
+    track("SW17", 185.0, 60.0, 5.3, 3.1, rot=90)
+    # Battery-sense divider -- kept in the POWER block (it senses BAT+)
+    # but on its east end, nearest U1's ADC pin 38 on U1's east side.
+    fps.append(fp_0603("R6", "1M", 165.0, 62.0, 0, U("sym", "R6"), "BAT+", "VBAT_SENSE"))
+    track("R6", 165.0, 62.0, 1.5, 0.9)
+    fps.append(fp_0603("R7", "1M", 169.0, 62.0, 0, U("sym", "R7"), "VBAT_SENSE", "GND"))
+    track("R7", 169.0, 62.0, 1.5, 0.9)
+    fps.append(fp_0603("C5", "100n", 173.0, 62.0, 0, U("sym", "C5"), "VBAT_SENSE", "GND"))
+    track("C5", 173.0, 62.0, 1.5, 0.9)
+
+    # ------------------------------- CHARGER + INDICATORS + BATTERY --
+    # Row 1 = the charger proper, row 2 = the two LEDs side by side
+    # (so both indicators are together and equally visible) plus the
+    # battery connector.
+    fps.append(fp_0603("C1", "4.7u", 133.0, 82.0, 0, U("sym", "C1"), "VBUS", "GND"))
+    track("C1", 133.0, 82.0, 1.5, 0.9)
+    fps.append(fp_sot23_5("U2", "MCP73831", 140.0, 82.0, 0, U("sym", "U2"),
+                          {1: "STAT", 2: "GND", 3: "BAT+", 4: "VBUS", 5: "PROG"}))
+    track("U2", 140.0, 82.0, 1.7, 2.0)
+    fps.append(fp_0603("R3", "2.0k", 147.0, 82.0, 0, U("sym", "R3"), "PROG", "GND"))
+    track("R3", 147.0, 82.0, 1.5, 0.9)
+    fps.append(fp_0603("C2", "4.7u", 154.0, 82.0, 0, U("sym", "C2"), "BAT+", "GND"))
+    track("C2", 154.0, 82.0, 1.5, 0.9)
+    fps.append(fp_0603("R4", "1k", 140.0, 88.0, 0, U("sym", "R4"), "VBUS", "LED_A"))
+    track("R4", 140.0, 88.0, 1.5, 0.9)
+    fps.append(fp_0603("LED1", "CHG", 146.0, 88.0, 0, U("sym", "LED1"), "STAT", "LED_A", led=True))
+    track("LED1", 146.0, 88.0, 1.5, 0.9)
+    fps.append(fp_0603("R12", "330", 152.0, 88.0, 0, U("sym", "R12"), "STATUS_LED", "LED2_A"))
+    track("R12", 152.0, 88.0, 1.5, 0.9)
+    fps.append(fp_0603("LED2", "STATUS", 158.0, 88.0, 0, U("sym", "LED2"), "LED2_A", "GND", led=True))
+    track("LED2", 158.0, 88.0, 1.5, 0.9)
+    fps.append(fp_jst_sh("J2", 165.0, 88.0, 0, U("sym", "J2"), "BAT+", "GND"))
+    track("J2", 165.0, 88.0, 2.9, 3.28)
+
+    # ---------------------------------------------- DEBUG ------------
+    # South strip, under the matrix and clear of it -- a natural place
+    # for things you poke with a probe or a paperclip.
+    fps.append(fp_swd_header("J3", 58.0, 98.0, 90, U("sym", "J3"), "SWCLK", "GND", "SWDIO"))
+    track("J3", 58.0, 98.0, 2.2, 4.6, rot=90)
+    fps.append(fp_btn6mm("SW18", "RESET", 72.0, 98.0, 0, U("sym", "SW18"), "RUN", "GND", side="B"))
+    track("SW18", 72.0, 98.0, 4.4, 3.5)
+    fps.append(fp_btn6mm("SW19", "BOOTSEL", 86.0, 98.0, 0, U("sym", "SW19"), "BOOTSEL", "GND", side="B"))
+    track("SW19", 86.0, 98.0, 4.4, 3.5)
+    fps.append(fp_0603("R9", "330", 95.0, 98.0, 0, U("sym", "R9"), "BOOTSEL", "QSPI_SS"))
+    track("R9", 95.0, 98.0, 1.5, 0.9)
+
+    # ---------------------------------------------- mounting holes ---
+    # Corners, deliberately outside every block.
     for hi, (hx, hy) in enumerate([(8.0, 8.0), (182.0, 8.0), (8.0, 102.0), (182.0, 102.0)], start=1):
         fps.append(fp_hole(f"H{hi}", hx, hy))
         track(f"H{hi}", hx, hy, 2.4, 2.4)
 
+    blocks_gfx = build_blocks(BLOCKS)
+    print(check_blocks(BLOCKS))
     nets_decl = "\n".join(f'  (net {i} "{n}")' for i, n in enumerate(NETS))
     b = BOARD
     edge = (f'  (gr_rect (start {b["x1"]} {b["y1"]}) (end {b["x2"]} {b["y2"]}) '
@@ -1365,6 +1477,7 @@ def build_pcb():
 {"".join(fps)}
 {edge}
 {title}
+{blocks_gfx}
 {zones})
 '''
 
@@ -1593,8 +1706,20 @@ def build_dru(min_annular_ring):
 '''
 
 # ---------------------------------------------------- bounding-box overlap scan
+def _expected_overlap(r1, r2):
+    """Each key's diode is deliberately tucked under its own switch (the
+    per-key arrangement inherited from the sister keyboard). Treat SWn/Dn
+    with the SAME index as expected; anything else is a real finding."""
+    import re as _re
+    a, b = sorted([r1, r2])          # 'D7' sorts before 'SW7'
+    ma = _re.fullmatch(r"D(\d+)", a)
+    mb = _re.fullmatch(r"SW(\d+)", b)
+    return bool(ma and mb and ma.group(1) == mb.group(1))
+
+
 def check_overlaps():
-    problems = []
+    """Returns (unexpected, expected) courtyard bounding-box collisions."""
+    unexpected, expected = [], []
     for i in range(len(FPBOX)):
         r1, x1, y1, hx1, hy1 = FPBOX[i]
         for j in range(i + 1, len(FPBOX)):
@@ -1602,8 +1727,9 @@ def check_overlaps():
             if abs(x1 - x2) < (hx1 + hx2) and abs(y1 - y2) < (hy1 + hy2):
                 ox = (hx1 + hx2) - abs(x1 - x2)
                 oy = (hy1 + hy2) - abs(y1 - y2)
-                problems.append((r1, r2, min(ox, oy)))
-    return problems
+                (expected if _expected_overlap(r1, r2) else unexpected).append(
+                    (r1, r2, min(ox, oy)))
+    return unexpected, expected
 
 # ============================================================ main =========
 def main():
@@ -1632,13 +1758,13 @@ def main():
                     mind = min(mind, depth)
         print(f"{name}: paren depth end={depth} (must be 0), min={mind}")
         assert depth == 0 and mind >= 0
-    problems = check_overlaps()
-    if problems:
-        print(f"OVERLAP WARNINGS ({len(problems)}):")
-        for r1, r2, amt in problems:
+    unexpected, expected = check_overlaps()
+    print("overlap scan: {} expected (each key's diode under its own switch), "
+          "{} unexpected".format(len(expected), len(unexpected)))
+    if unexpected:
+        print("UNEXPECTED OVERLAPS -- investigate:")
+        for r1, r2, amt in unexpected:
             print(f"  {r1} <-> {r2}: overlap ~{amt:.2f}mm (courtyard bounding boxes)")
-    else:
-        print("overlap scan: no footprint courtyard bounding-box overlaps detected")
 
 # ==================================================== project libraries ====
 def export_libs():
