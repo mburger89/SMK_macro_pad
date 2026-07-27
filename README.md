@@ -76,6 +76,48 @@ the generator for the authoritative pin table).
    Gerbers using KiCad's own bundled Python (needs `pcbnew`), the same way
    the keyboard project's `export_fab.py` does.
 
+## Floorplan — functional blocks
+
+The board is organised into seven labelled blocks so it's obvious at a glance
+what belongs to what:
+
+| Block | Contains |
+|---|---|
+| **WIRELESS** | U6 (RM2) + gSPI isolation resistors R10/R11 |
+| **4×4 KEY MATRIX** | SW1–16 and each key's own diode D1–16 |
+| **USB-C + ESD** | J1 receptacle (north edge), U4 ESD array, CC resistors |
+| **RP2040 CORE** | U1, QSPI flash U5, crystal Y1 + load caps, the decoupling farm, RUN pull-up |
+| **POWER** | D17/Q1 mux, U3 LDO, bulk caps, slide switch SW17, VBAT-sense divider |
+| **CHARGER + INDICATORS + BATTERY** | U2 charger, PROG/bulk, both LEDs, JST battery connector |
+| **DEBUG** | SWD header J3, RESET SW18, BOOTSEL SW19 |
+
+Block rectangles and captions are drawn on **`Cmts.User`** — a documentation
+layer. They're visible in the editor but are not copper, not silkscreen and
+not plotted into fab output, so the annotation adds **zero** new DRC
+violations and doesn't change the manufactured board. (On `F.SilkS` it would
+have meant real ink and a fresh crop of silk-overlap errors.)
+
+Placement follows signal flow rather than convenience: USB-C on the north
+edge so the cable exits away from the user; the power path running
+left-to-right across its block (`VBUS → D17 → VSYS ← Q1 ← BAT+`, then
+`VSYS → U3 → +3V3`); support parts on whichever side of U1 their pins
+actually exit (QFN-56 pin sides are 1–14 west, 15–28 south, 29–42 east,
+43–56 north, so matrix nets leave west toward the keys, QSPI/USB leave north,
+crystal/SWD/RUN leave south); and the decoupling on a strict 4 mm grid east
+of U1 so it reads as one block instead of a scatter.
+
+`check_blocks()` asserts the floorplan holds — blocks must not overlap, and
+every footprint must fall inside exactly one of them (mounting holes
+excepted, they're deliberately in the corners). Move a part somewhere it
+doesn't belong and the build fails rather than quietly undoing the grouping.
+
+**One trade-off worth knowing:** RP2040's gSPI pins (35/36/37/41) are on its
+*east* side while the RM2 module is on the *west* edge, so those four radio
+nets take a long trip across the board. Keeping U1's west-side matrix pins
+facing the keys is the better trade — eight matrix nets versus four radio
+nets — and an antenna wants a board edge pointing away from everything else.
+The sister keyboard makes the same call for the same reason.
+
 ## Fab limits — JLCPCB, 4-layer / 1oz outer copper
 
 Board Setup → Design Rules → Pre-defined Sizes is populated, so track widths
