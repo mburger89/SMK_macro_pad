@@ -634,6 +634,12 @@ def g(v):
 
 FONT = "(effects (font (size 1.27 1.27)))"
 
+# Rails that get a drawn power port instead of a text label. "up" = the
+# usual arrow drawn above the connection point; "down" = the GND bars.
+POWER_SYMS = [("GND", "down"), ("+3V3", "up"), ("VSYS", "up"),
+              ("VBUS", "up"), ("BAT+", "up")]
+POWER_NETS = {n for n, _ in POWER_SYMS}
+
 def sch_wire(x1, y1, x2, y2):
     return (f'  (wire (pts (xy {g(x1)} {g(y1)}) (xy {g(x2)} {g(y2)})) '
             f'(stroke (width 0) (type default)) (uuid "{NU("w")}"))')
@@ -871,6 +877,44 @@ def build_lib_symbols():
     s += sym_pin("passive", 5.08, -1.27, 180, "B", "3", length=2.54) + "\n"
     s += "      )\n    )\n"
     L.append(s)
+
+    # --- battery connector -------------------------------------------
+    # A real 2-pin connector symbol. J2 previously borrowed the resistor
+    # symbol as a stand-in, which read as "there is a resistor here".
+    L.append(boxsym("Conn_Battery", "J", "JST-SH-2 SM02B", 10.16, [
+        ("passive", 7.62, 2.54, 180, "BAT+", 1),
+        ("passive", 7.62, -2.54, 180, "BAT-", 2)]))
+
+    # --- power ports --------------------------------------------------
+    # These replace the sea of GND/+3V3/VSYS/VBUS/BAT+ global labels: 41%
+    # of every label on the old sheet was a power rail. KiCad resolves a
+    # power port by the NAME OF ITS HIDDEN POWER PIN, so the symbol name,
+    # the Value property and the pin name are deliberately kept identical
+    # -- change one without the others and the net silently splits.
+    for pname, updown in POWER_SYMS:
+        if updown == "up":
+            body = ('        (polyline (pts (xy 0 0) (xy 0 2.54)) (stroke (width 0) (type default)) (fill (type none)))\n'
+                    '        (polyline (pts (xy -0.762 1.27) (xy 0 2.54)) (stroke (width 0) (type default)) (fill (type none)))\n'
+                    '        (polyline (pts (xy 0 2.54) (xy 0.762 1.27)) (stroke (width 0) (type default)) (fill (type none)))\n')
+            prot, vy = 90, 3.81
+        else:
+            body = ('        (polyline (pts (xy 0 0) (xy 0 -1.27) (xy 1.27 -1.27) (xy 0 -2.54) '
+                    '(xy -1.27 -1.27) (xy 0 -1.27)) (stroke (width 0) (type default)) (fill (type none)))\n')
+            prot, vy = 270, -3.81
+        L.append(
+            f'    (symbol "kbd:{pname}" (power) (pin_names (offset 0)) (exclude_from_sim no) (in_bom no) (on_board yes)\n'
+            f'      (property "Reference" "#PWR" (at 0 -6.35 0) (effects (font (size 1.27 1.27)) (hide yes)))\n'
+            f'      (property "Value" "{pname}" (at 0 {vy:g} 0) {FONT})\n'
+            f'      (property "Footprint" "" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))\n'
+            f'      (property "Datasheet" "" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))\n'
+            f'      (property "Description" "" (at 0 0 0) (effects (font (size 1.27 1.27)) (hide yes)))\n'
+            f'      (symbol "{pname}_0_1"\n{body}      )\n'
+            f'      (symbol "{pname}_1_1"\n'
+            f'        (pin power_in line (at 0 0 {prot}) (length 1.27) hide\n'
+            f'          (name "{pname}" {FONT})\n'
+            f'          (number "1" {FONT})\n'
+            f'        )\n'
+            f'      )\n    )\n')
     return "\n".join(L)
 
 # ---- schematic symbol instance ---------------------------------------------
@@ -892,236 +936,284 @@ def sym_inst(lib, ref, val, x, y, rot, pin_nums, footprint="", props=None):
 {pins}
   )'''
 
+def sch_frame(name, x0, y0, x1, y1):
+    """Dashed group box around a functional block, mirroring the PCB's
+    Cmts.User blocks so the two documents read the same way."""
+    return (f'  (rectangle (start {g(x0)} {g(y0)}) (end {g(x1)} {g(y1)})\n'
+            f'    (stroke (width 0.254) (type dash)) (fill (type none))\n'
+            f'    (uuid "{NU("frame", name)}"))')
+
+_pwr_ctr = [0]
+def power_inst(net, x, y):
+    """Place a power port. Its (hidden) pin sits at the symbol origin, so
+    the placement coordinate IS the electrical connection point."""
+    _pwr_ctr[0] += 1
+    ref = f"#PWR{_pwr_ctr[0]:03d}"
+    down = net == "GND"
+    vy = y + 3.81 if down else y - 3.81
+    return f'''  (symbol (lib_id "kbd:{net}") (at {g(x)} {g(y)} 0) (unit 1)
+    (exclude_from_sim no) (in_bom no) (on_board yes) (dnp no) (fields_autoplaced yes)
+    (uuid "{NU("pwrsym", ref)}")
+    (property "Reference" "{ref}" (at {g(x)} {g(y)} 0) (effects (font (size 1.27 1.27)) (hide yes)))
+    (property "Value" "{net}" (at {g(x)} {g(vy)} 0) {FONT})
+    (property "Footprint" "" (at {g(x)} {g(y)} 0) (effects (font (size 1.27 1.27)) (hide yes)))
+    (property "Datasheet" "" (at {g(x)} {g(y)} 0) (effects (font (size 1.27 1.27)) (hide yes)))
+    (pin "1" (uuid "{NU("pwrpin", ref)}"))
+  )'''
+
+
+# Sheet floorplan -- deliberately the same seven groupings as the PCB.
+SCH_BLOCKS = [
+    ("KEY MATRIX  4x4  (COL2ROW, one 1N4148W per key)", 12.7,  17.78, 179.07, 107.95),
+    ("RP2040  U1",                                     190.5,  53.34, 302.26, 163.83),
+    ("RP2040 SUPPORT  (flash, crystal, decoupling)",   311.15, 17.78, 452.12, 163.83),
+    ("WIRELESS  (RM2 module, gSPI)",                   464.82, 17.78, 581.66, 130.81),
+    ("POWER  (mux, LDO, on/off, VBAT sense)",          190.5, 177.80, 302.26, 320.04),
+    ("USB-C + CHARGER + BATTERY",                       12.7, 121.92, 179.07, 320.04),
+    ("DEBUG + STATUS LED",                             311.15, 177.80, 452.12, 266.70),
+]
+
+
 def build_schematic():
-    parts, labels, wires, ncs, texts = [], [], [], [], []
+    parts, labels, wires, ncs, texts, frames = [], [], [], [], [], []
+    _pwr_ctr[0] = 0
+
+    for name, x0, y0, x1, y1 in SCH_BLOCKS:
+        frames.append(sch_frame(name, x0, y0, x1, y1))
+        texts.append(sch_text(name, x0, y0 - 1.27, 3.0))
+
+    def attach(net, px, py, side):
+        """Connect the pin at (px,py) to `net`.
+
+        Power rails get a real power port on a 2.54mm stub in direction
+        `side`; every other net keeps a global label AT the pin. Labels
+        are only used for signals that genuinely leave their block --
+        drawing those as wires across the sheet would be far less
+        readable, which is why a good schematic mixes both.
+        """
+        if net in POWER_NETS:
+            dx, dy = {"L": (-2.54, 0), "R": (2.54, 0),
+                      "U": (0, -2.54), "D": (0, 2.54)}[side]
+            wires.append(sch_wire(px, py, px + dx, py + dy))
+            parts.append(power_inst(net, px + dx, py + dy))
+        else:
+            labels.append(sch_glabel(
+                net, px, py, {"L": 180, "R": 0, "U": 270, "D": 90}[side]))
 
     def two_pin(ref, lib, val, x, y, n_left, n_right, fp, pin_x=3.81):
         parts.append(sym_inst(lib, ref, val, x, y, 0, ["1", "2"], fp))
-        labels.append(sch_glabel(n_left, x - pin_x, y, 180))
-        labels.append(sch_glabel(n_right, x + pin_x, y, 0))
+        attach(n_left, x - pin_x, y, "L")
+        attach(n_right, x + pin_x, y, "R")
 
     R_ = "kbd:RC_0603"
     C_ = "kbd:RC_0603"
 
-    # ---------------- matrix ----------------
-    texts.append(sch_text("KEY MATRIX  4x4 (16 keys, COL2ROW diodes)", 25.4, 20.32, 3.81))
+    # ================================================ KEY MATRIX =====
     for i, (r, c) in enumerate(KEYS):
-        xo = 25.4 + c * 30.48
+        xo = 20.32 + c * 38.1
         yo = 30.48 + r * 17.78
-        swref, dref = f"SW{i+1}", f"D{i+1}"
-        labels.append(sch_glabel(f"COL{c}", xo, yo, 180))
-        wires.append(sch_wire(xo, yo, xo + 2.54, yo))
         sock_note = ("Hot-swap socket (soldered, PCB assembly). A Gateron "
                      "KS-33 switch + keycap plug in and are ordered "
                      "separately -- keyboard vendors, not on DigiKey.")
-        parts.append(sym_inst("SW_Push", swref, "KS-2P02B01-02",
+        labels.append(sch_glabel(f"COL{c}", xo, yo, 180))
+        wires.append(sch_wire(xo, yo, xo + 2.54, yo))
+        parts.append(sym_inst("SW_Push", f"SW{i+1}", "KS-2P02B01-02",
                               xo + 5.08, yo, 180, ["1", "2"],
                               "kbd:SW_Gateron_KS33_HS",
                               props={"MPN": "KS-2P02B01-02",
                                      "Manufacturer": "Gateron",
                                      "BOM Comments": sock_note}))
         wires.append(sch_wire(xo + 7.62, yo, xo + 10.16, yo))
-        parts.append(sym_inst("D_kbd", dref, "1N4148W", xo + 13.97, yo, 180,
-                              ["1", "2"], "kbd:D_SOD-123_Back"))
+        parts.append(sym_inst("D_kbd", f"D{i+1}", "1N4148W", xo + 13.97, yo,
+                              180, ["1", "2"], "kbd:D_SOD-123_Back"))
         labels.append(sch_glabel(f"ROW{r}", xo + 17.78, yo, 0))
 
-    # ---------------- MCU (RP2040 chip-down) ----------------
-    mx, my = 177.8, 177.8
-    texts.append(sch_text("MCU -- RP2040 (VERIFY pin numbers before fab, see file header)",
-                          147.32, 113.03, 3.81))
+    # ================================================ RP2040 U1 ======
+    mx, my = 246.38, 106.68
     rp_pin_nums = [str(n) for (n, _l, _net) in RP2040_PINOUT] + [str(RP2040_THERMAL_PAD)]
     parts.append(sym_inst("RP2040", "U1", "RP2040", mx, my, 0, rp_pin_nums, "kbd:RP2040_QFN56"))
-    left_half = RP2040_PINOUT[:28]
-    right_half = RP2040_PINOUT[28:]
-    local_y0 = 2.54 * (len(left_half) - 1) / 2
+    left_half, right_half = RP2040_PINOUT[:28], RP2040_PINOUT[28:]
+    # KiCad symbol pin Y is authored Y-up while the sheet is Y-down, so a
+    # symbol at rot=0 puts pin (lx,ly) at (cx+lx, cy-ly). Getting this
+    # sign wrong is exactly how labels end up floating near, but not on,
+    # their pins -- silently disconnected despite looking right.
+    y0 = 2.54 * (len(left_half) - 1) / 2
     for i, (num, label, netname) in enumerate(left_half):
-        py = my - (local_y0 - i * 2.54)
+        py = my - (y0 - i * 2.54)
         if netname is None:
             ncs.append(sch_nc(mx - 15.24, py))
         else:
-            labels.append(sch_glabel(netname, mx - 15.24, py, 180))
-    local_y0 = 2.54 * (len(right_half) - 1) / 2
+            attach(netname, mx - 15.24, py, "L")
+    y0 = 2.54 * (len(right_half) - 1) / 2
     for i, (num, label, netname) in enumerate(right_half):
-        py = my - (local_y0 - i * 2.54)
+        py = my - (y0 - i * 2.54)
         if netname is None:
             ncs.append(sch_nc(mx + 15.24, py))
         else:
-            labels.append(sch_glabel(netname, mx + 15.24, py, 0))
-    epad_local_y = -2.54 * (len(left_half) / 2) - 2.54
-    labels.append(sch_glabel("GND", mx, my - epad_local_y, 90))
+            attach(netname, mx + 15.24, py, "R")
+    attach("GND", mx, my + 2.54 * (len(left_half) / 2) + 2.54, "D")   # exposed pad
 
-    # ---- RP2040 minimum system: core supply, crystal, QSPI flash ----
-    texts.append(sch_text("RP2040 minimum system (core regulator, 12MHz xtal, QSPI flash)",
-                          147.32, 78.74, 3.0))
-    two_pin("C11", "C_kbd", "1u", 147.32, 85.09, "DVDD", "GND", C_)
-    two_pin("C12", "C_kbd", "100n", 160.02, 85.09, "DVDD", "GND", C_)
-    two_pin("C13", "C_kbd", "100n", 147.32, 91.44, "DVDD", "GND", C_)
-    two_pin("C10", "C_kbd", "1u", 160.02, 91.44, "VREG_VIN", "GND", C_)
-    two_pin("C7", "C_kbd", "10u", 172.72, 85.09, "+3V3", "GND", C_)
-    two_pin("C14", "C_kbd", "100n", 172.72, 91.44, "+3V3", "GND", C_)
-    texts.append(sch_text("One 100nF per IOVDD pin (RP2040 hardware design guide): C15-C19",
-                          147.32, 97.79, 2.0))
-    two_pin("C15", "C_kbd", "100n", 147.32, 104.14, "+3V3", "GND", C_)
-    two_pin("C16", "C_kbd", "100n", 160.02, 104.14, "+3V3", "GND", C_)
-    two_pin("C17", "C_kbd", "100n", 172.72, 104.14, "+3V3", "GND", C_)
-    two_pin("C18", "C_kbd", "100n", 147.32, 110.49, "+3V3", "GND", C_)
-    two_pin("C19", "C_kbd", "100n", 160.02, 110.49, "+3V3", "GND", C_)
-    two_pin("FB1", "R_kbd", "ferrite", 172.72, 110.49, "+3V3", "ADC_AVDD", "kbd:RC_0603")
-    two_pin("C6", "C_kbd", "100n", 147.32, 116.84, "ADC_AVDD", "GND", C_)
-    parts.append(sym_inst("XTAL", "Y1", "12MHz", 160.02, 116.84, 0, ["1", "2"], "kbd:XTAL_3225"))
-    labels.append(sch_glabel("XIN", 156.21, 116.84, 180))
-    labels.append(sch_glabel("XOUT", 163.83, 116.84, 0))
-    two_pin("C20", "C_kbd", "18p", 172.72, 116.84, "XIN", "GND", C_)
-    parts.append(sym_inst("FLASH_QSPI", "U5", "W25Q16JVUXIQ", 147.32, 133.35, 0,
-                          ["1","2","3","4","5","6","7","8"], "kbd:FLASH_USON8"))
-    labels.append(sch_glabel("QSPI_SS", 137.16, 129.54, 180))
-    labels.append(sch_glabel("QSPI_SD1", 137.16, 132.08, 180))
-    labels.append(sch_glabel("QSPI_SD2", 137.16, 134.62, 180))
-    labels.append(sch_glabel("GND", 137.16, 137.16, 180))
-    labels.append(sch_glabel("QSPI_SD0", 157.48, 137.16, 0))
-    labels.append(sch_glabel("QSPI_SCLK", 157.48, 134.62, 0))
-    labels.append(sch_glabel("QSPI_SD3", 157.48, 132.08, 0))
-    labels.append(sch_glabel("+3V3", 157.48, 129.54, 0))
-    two_pin("C21", "C_kbd", "18p", 172.72, 133.35, "QSPI_SCLK", "GND", C_) if False else None
-    two_pin("C21", "C_kbd", "18p", 172.72, 133.35, "XOUT", "GND", C_)
-    two_pin("C22", "C_kbd", "100n", 147.32, 144.78, "+3V3", "GND", C_)
-    parts.append(sym_inst("SW_Push", "SW18", "RESET", 160.02, 144.78, 0, ["1","2"],
-                          "kbd:SW_PUSH_6mm_THT"))
-    labels.append(sch_glabel("RUN", 157.48, 144.78, 180))
-    labels.append(sch_glabel("GND", 162.56, 144.78, 0))
-    two_pin("R8", "R_kbd", "1k", 172.72, 144.78, "RUN", "+3V3", R_)
-    two_pin("C9", "C_kbd", "100n", 147.32, 151.13, "RUN", "GND", C_)
-    parts.append(sym_inst("SW_Push", "SW19", "BOOTSEL (VERIFY)", 160.02, 151.13, 0, ["1","2"],
-                          "kbd:SW_PUSH_6mm_THT"))
-    labels.append(sch_glabel("BOOTSEL", 157.48, 151.13, 180))
-    labels.append(sch_glabel("GND", 162.56, 151.13, 0))
-    two_pin("R9", "R_kbd", "330", 172.72, 151.13, "BOOTSEL", "QSPI_SS", R_)
+    # ================================================ RP2040 SUPPORT =
+    # QSPI flash
+    fx, fy = 356.87, 40.64
+    parts.append(sym_inst("FLASH_QSPI", "U5", "W25Q16JVUXIQ", fx, fy, 0,
+                          ["1", "2", "3", "4", "5", "6", "7", "8"], "kbd:FLASH_USON8"))
+    for lx, ly, net in [(-10.16, 3.81, "QSPI_SS"), (-10.16, 1.27, "QSPI_SD1"),
+                        (-10.16, -1.27, "QSPI_SD2"), (-10.16, -3.81, "GND")]:
+        attach(net, fx + lx, fy - ly, "L")
+    for lx, ly, net in [(10.16, -3.81, "QSPI_SD0"), (10.16, -1.27, "QSPI_SCLK"),
+                        (10.16, 1.27, "QSPI_SD3"), (10.16, 3.81, "+3V3")]:
+        attach(net, fx + lx, fy - ly, "R")
+    two_pin("C22", "C_kbd", "100n", 419.1, 30.48, "+3V3", "GND", C_)
+    # 12MHz crystal + load caps
+    parts.append(sym_inst("XTAL", "Y1", "12MHz", 356.87, 63.5, 0, ["1", "2"], "kbd:XTAL_3225"))
+    attach("XIN", 353.06, 63.5, "L")
+    attach("XOUT", 360.68, 63.5, "R")
+    two_pin("C20", "C_kbd", "18p", 419.1, 60.96, "XIN", "GND", C_)
+    two_pin("C21", "C_kbd", "18p", 419.1, 71.12, "XOUT", "GND", C_)
+    texts.append(sch_text("Core supply: on-chip regulator is LINEAR (VREG_VIN -> VREG_VOUT -> DVDD), "
+                          "no external inductor. One 100nF per IOVDD pin.", 316.23, 78.74, 2.0))
+    decoup = [("C11", "1u", "DVDD", "GND"), ("C12", "100n", "DVDD", "GND"),
+              ("C13", "100n", "DVDD", "GND"), ("C10", "1u", "VREG_VIN", "GND"),
+              ("C7", "10u", "+3V3", "GND"), ("C14", "100n", "+3V3", "GND"),
+              ("C15", "100n", "+3V3", "GND"), ("C16", "100n", "+3V3", "GND"),
+              ("C17", "100n", "+3V3", "GND"), ("C18", "100n", "+3V3", "GND"),
+              ("C19", "100n", "+3V3", "GND"), ("FB1", "ferrite", "+3V3", "ADC_AVDD"),
+              ("C6", "100n", "ADC_AVDD", "GND"), ("R8", "1k", "RUN", "+3V3"),
+              ("C9", "100n", "RUN", "GND")]
+    for idx, (ref, val, n1, n2) in enumerate(decoup):
+        col, row = idx // 8, idx % 8
+        lib = "R_kbd" if ref in ("R8", "FB1") else "C_kbd"
+        two_pin(ref, lib, val, 356.87 + col * 62.23, 88.9 + row * 8.89, n1, n2, R_)
 
-    # SWD debug header -- placed, not routed (see fp_swd_header comment).
-    texts.append(sch_text("SWD debug header -- not yet routed on PCB, place/route by hand",
-                          147.32, 160.02, 2.0))
-    parts.append(sym_inst("SWD_HEADER_kbd", "J3", "SWD_DEBUG", 147.32, 168.91, 0,
-                          ["1", "2", "3"], "kbd:SWD_HEADER_1x03"))
-    labels.append(sch_glabel("SWCLK", 142.24, 166.37, 180))
-    labels.append(sch_glabel("GND", 142.24, 168.91, 180))
-    labels.append(sch_glabel("SWDIO", 142.24, 171.45, 180))
-
-    # ---- status LED on spare GPIO8 ----
-    texts.append(sch_text("Firmware-controlled status LED (spare GPIO8)", 147.32, 227.33, 2.0))
-    two_pin("R12", "R_kbd", "330", 160.02, 233.68, "STATUS_LED", "LED2_A", R_)
-    parts.append(sym_inst("LED_kbd", "LED2", "STATUS", 172.72, 233.68, 0, ["1","2"],
-                          "kbd:LED_0603"))
-    labels.append(sch_glabel("LED2_A", 168.91, 233.68, 180))
-    labels.append(sch_glabel("GND", 176.53, 233.68, 0))
-
-    # ---- Wireless: Raspberry Pi RM2 module ----
-    texts.append(sch_text("Wireless: Raspberry Pi RM2 module (RMC20452T), gSPI on RP2040's "
-                          "default Pico W GPIO23/24/25/29", 147.32, 195.58, 2.0))
-    parts.append(sym_inst("RM2_MODULE", "U6", "RMC20452T", 147.32, 226.06, 0,
+    # ================================================ WIRELESS =======
+    wx, wy = 508.0, 63.5
+    texts.append(sch_text("gSPI on the Pico W default GPIOs (23/24/25/29) so the "
+                          "pico-sdk cyw43 driver works unmodified.", 469.9, 27.94, 2.0))
+    parts.append(sym_inst("RM2_MODULE", "U6", "RMC20452T", wx, wy, 0,
                           ["3", "5", "6", "9", "10", "12", "13", "14", "16", "1"],
                           "kbd:RM2_RADIO_MODULE_2"))
-    labels.append(sch_glabel("RM2_SCLK", 137.16, 219.71, 180))
-    labels.append(sch_glabel("RM2_DATA", 137.16, 222.25, 180))
-    labels.append(sch_glabel("RM2_DOUT", 137.16, 224.79, 180))
-    labels.append(sch_glabel("RM2_CS", 137.16, 227.33, 180))
-    labels.append(sch_glabel("RM2_NIRQ", 137.16, 229.87, 180))
-    labels.append(sch_glabel("RM2_ON", 137.16, 232.41, 180))
-    labels.append(sch_glabel("RM2_ON", 157.48, 219.71, 0))
-    labels.append(sch_glabel("+3V3", 157.48, 222.25, 0))
-    labels.append(sch_glabel("+3V3", 157.48, 224.79, 0))
-    labels.append(sch_glabel("GND", 147.32, 234.95, 90))
-    two_pin("R10", "R_kbd", "470", 172.72, 210.82, "RM2_DATA", "RM2_DOUT", R_)
-    two_pin("R11", "R_kbd", "10k", 172.72, 213.36, "RM2_DATA", "RM2_NIRQ", R_)
+    for ly, net in [(6.35, "RM2_SCLK"), (3.81, "RM2_DATA"), (1.27, "RM2_DOUT"),
+                    (-1.27, "RM2_CS"), (-3.81, "RM2_NIRQ"), (-6.35, "RM2_ON")]:
+        attach(net, wx - 10.16, wy - ly, "L")
+    for ly, net in [(6.35, "RM2_ON"), (3.81, "+3V3"), (1.27, "+3V3")]:
+        attach(net, wx + 10.16, wy - ly, "R")
+    attach("GND", wx, wy + 8.89, "D")
+    texts.append(sch_text("R10/R11 isolate the shared data/nIRQ line (RM2 datasheet Table 2)",
+                          469.9, 93.98, 2.0))
+    two_pin("R10", "R_kbd", "470", 508.0, 101.6, "RM2_DATA", "RM2_DOUT", R_)
+    two_pin("R11", "R_kbd", "10k", 508.0, 111.76, "RM2_DATA", "RM2_NIRQ", R_)
 
-    # ---------------- USB ----------------
-    texts.append(sch_text("USB-C  (charge + native USB)", 25.4, 152.4, 3.81))
-    ux, uy = 45.72, 200.66
-    parts.append(sym_inst("USB_C_16P", "J1", "TYPE-C-31-M-12", ux, uy, 0,
-                          ["A1","A4","A5","A6","A7","A8","A9","A12",
-                           "B1","B4","B5","B6","B7","B8","B9","B12","S1"],
-                          "kbd:USB_C_Receptacle_HRO_TYPE-C-31-M-12"))
-    for py, nm in [(-12.7,"VBUS"),(-10.16,"VBUS"),(-7.62,"VBUS"),(-5.08,"VBUS"),
-                   (-1.27,"CC1"),(1.27,"CC2"),(5.08,"USB_DP"),(7.62,"USB_DP"),
-                   (10.16,"USB_DM"),(12.7,"USB_DM")]:
-        labels.append(sch_glabel(nm, ux + 13.97, uy + py, 0))
-    ncs.append(sch_nc(ux + 13.97, uy + 16.51))
-    ncs.append(sch_nc(ux + 13.97, uy + 19.05))
-    for py in (16.51, 19.05, 21.59, 24.13, 26.67):
-        labels.append(sch_glabel("GND", ux - 13.97, uy + py, 180))
-    two_pin("R1", "R_kbd", "5.1k", 78.74, 190.5, "CC1", "GND", R_)
-    two_pin("R2", "R_kbd", "5.1k", 78.74, 200.66, "CC2", "GND", R_)
-    # ESD
-    ex, ey = 45.72, 165.1
-    parts.append(sym_inst("USBLC6-2SC6", "U4", "USBLC6-2SC6", ex, ey, 0,
-                          ["1","2","3","4","5","6"], "kbd:SOT-23-6"))
-    labels.append(sch_glabel("USB_DM", ex - 8.89, ey - 2.54, 180))
-    labels.append(sch_glabel("GND",    ex - 8.89, ey, 180))
-    labels.append(sch_glabel("USB_DP", ex - 8.89, ey + 2.54, 180))
-    labels.append(sch_glabel("USB_DP", ex + 8.89, ey - 2.54, 0))
-    labels.append(sch_glabel("VBUS",   ex + 8.89, ey, 0))
-    labels.append(sch_glabel("USB_DM", ex + 8.89, ey + 2.54, 0))
-    # ---------------- charger ----------------
-    texts.append(sch_text("Li-ion charger 500mA", 25.4, 220.98, 3.81))
-    cx, cy = 45.72, 233.68
-    parts.append(sym_inst("MCP73831", "U2", "MCP73831-2ACI/OT", cx, cy, 0,
-                          ["1","2","3","4","5"], "kbd:SOT-23-5"))
-    labels.append(sch_glabel("VBUS", cx - 10.16, cy - 2.54, 180))
-    labels.append(sch_glabel("GND",  cx - 10.16, cy + 2.54, 180))
-    labels.append(sch_glabel("BAT+", cx + 10.16, cy - 2.54, 0))
-    labels.append(sch_glabel("STAT", cx + 10.16, cy, 0))
-    labels.append(sch_glabel("PROG", cx + 10.16, cy + 2.54, 0))
-    two_pin("R3", "R_kbd", "2.0k", 45.72, 246.38, "PROG", "GND", R_)
-    two_pin("C1", "C_kbd", "4.7u", 45.72, 259.08, "VBUS", "GND", C_)
-    two_pin("C2", "C_kbd", "4.7u", 45.72, 271.78, "BAT+", "GND", C_)
-    two_pin("R4", "R_kbd", "1k", 71.12, 246.38, "VBUS", "LED_A", R_)
-    parts.append(sym_inst("LED_kbd", "LED1", "CHG", 71.12, 259.08, 0, ["1","2"], "kbd:LED_0603"))
-    labels.append(sch_glabel("LED_A", 67.31, 259.08, 180))
-    labels.append(sch_glabel("STAT", 74.93, 259.08, 0))
-    parts.append(sym_inst("USB_C_16P", "J2_PLACEHOLDER", "unused", -1000, -1000, 0, [], "")) if False else None
-    # battery connector (JST-SH), wired directly with global labels (no
-    # dedicated symbol needed beyond a 2-pin passive footprint reference)
-    L2 = two_pin
-    L2("J2", "R_kbd", "Battery JST-SH (see footprint)", 71.12, 271.78, "BAT+", "GND", "kbd:JST_SH_SM02B_2pin_Back")
-    # ---------------- power path / LDO ----------------
-    texts.append(sch_text("Power path + 3.3V LDO + ON/OFF", 96.52, 152.4, 3.81))
-    two_pin("D17", "D_Schottky_kbd", "B5819W", 109.22, 165.1, "VSYS", "VBUS", "kbd:D_SOD-123_Back")
-    qx, qy = 109.22, 181.61
-    parts.append(sym_inst("Q_PMOS_GSD", "Q1", "DMG3415U", qx, qy, 0,
-                          ["1", "2", "3"], "kbd:SOT-23"))
-    labels.append(sch_glabel("VBUS", qx - 7.62, qy, 180))
-    labels.append(sch_glabel("BAT+", qx, qy - 5.08, 90))
-    labels.append(sch_glabel("VSYS", qx, qy + 5.08, 270))
-    lx, ly = 109.22, 207.01
-    parts.append(sym_inst("AP2112K-3.3", "U3", "AP2112K-3.3", lx, ly, 0,
-                          ["1","2","3","4","5"], "kbd:SOT-23-5"))
-    labels.append(sch_glabel("VSYS",   lx - 10.16, ly - 2.54, 180))
-    labels.append(sch_glabel("EN_LDO", lx - 10.16, ly, 180))
-    labels.append(sch_glabel("GND",    lx - 10.16, ly + 2.54, 180))
-    labels.append(sch_glabel("+3V3",   lx + 10.16, ly - 2.54, 0))
-    ncs.append(sch_nc(lx + 10.16, ly + 2.54))
-    sx, sy = 96.52, 224.79
+    # ================================================ POWER ==========
+    texts.append(sch_text("VBUS -o|>-+- VSYS  <- BAT+ via P-FET;  VSYS -> LDO -> +3V3, "
+                          "gated by the slide switch (true off).", 195.58, 184.15, 2.0))
+    two_pin("D17", "D_Schottky_kbd", "B5819W", 236.22, 194.31, "VSYS", "VBUS",
+            "kbd:D_SOD-123_Back")
+    qx, qy = 236.22, 218.44
+    parts.append(sym_inst("Q_PMOS_GSD", "Q1", "DMG3415U", qx, qy, 0, ["1", "2", "3"], "kbd:SOT-23"))
+    attach("VBUS", qx - 7.62, qy, "L")
+    attach("BAT+", qx, qy - 5.08, "U")
+    attach("VSYS", qx, qy + 5.08, "D")
+    lx, ly_ = 236.22, 246.38
+    parts.append(sym_inst("AP2112K-3.3", "U3", "AP2112K-3.3", lx, ly_, 0,
+                          ["1", "2", "3", "4", "5"], "kbd:SOT-23-5"))
+    attach("VSYS", lx - 10.16, ly_ - 2.54, "L")
+    attach("EN_LDO", lx - 10.16, ly_, "L")
+    attach("GND", lx - 10.16, ly_ + 2.54, "L")
+    attach("+3V3", lx + 10.16, ly_ - 2.54, "R")
+    ncs.append(sch_nc(lx + 10.16, ly_ + 2.54))
+    two_pin("C3", "C_kbd", "1u", 279.4, 246.38, "VSYS", "GND", C_)
+    two_pin("C4", "C_kbd", "10u", 279.4, 256.54, "+3V3", "GND", C_)
+    sx, sy = 236.22, 275.59
     parts.append(sym_inst("SW_SPDT_Slide", "SW17", "PWR MSK-12C02", sx, sy, 0,
                           ["1", "2", "3"], "kbd:SW_Slide_MSK12C02"))
-    labels.append(sch_glabel("EN_LDO", sx - 5.08, sy, 180))
-    labels.append(sch_glabel("VSYS", sx + 5.08, sy - 1.27, 0))
-    labels.append(sch_glabel("GND", sx + 5.08, sy + 1.27, 0))
-    two_pin("R5", "R_kbd", "100k", 96.52, 237.49, "EN_LDO", "GND", R_)
-    two_pin("C3", "C_kbd", "1u", 121.92, 223.52, "VSYS", "GND", C_)
-    two_pin("C4", "C_kbd", "10u", 121.92, 236.22, "+3V3", "GND", C_)
-    # ---------------- battery sense ----------------
-    texts.append(sch_text("VBAT sense", 96.52, 254.0, 3.81))
-    two_pin("R6", "R_kbd", "1M", 109.22, 264.16, "BAT+", "VBAT_SENSE", R_)
-    two_pin("R7", "R_kbd", "1M", 109.22, 276.86, "VBAT_SENSE", "GND", R_)
-    two_pin("C5", "C_kbd", "100n", 109.22, 289.56, "VBAT_SENSE", "GND", C_)
-    texts.append(sch_text("GPIO map (VERIFY pin numbers, see file header):  ROW0-3 = GPIO0-3   "
-                          "COL0-3 = GPIO4-7   STATUS_LED = GPIO8   VBAT_SENSE = GPIO26/ADC0   "
-                          "gSPI (RM2) = GPIO23/24/25/29",
-                          25.4, 12.7, 2.0))
-    texts.append(sch_text("Charging works with power switch OFF (charger connects before switch).  "
-                          "BOOTSEL+RESET = USB mass-storage bootloader mode (VERIFY).",
-                          25.4, 15.24, 2.0))
+    attach("EN_LDO", sx - 5.08, sy, "L")
+    attach("VSYS", sx + 5.08, sy - 1.27, "R")
+    attach("GND", sx + 5.08, sy + 1.27, "R")
+    two_pin("R5", "R_kbd", "100k", 279.4, 275.59, "EN_LDO", "GND", R_)
+    texts.append(sch_text("VBAT sense: 1M/1M divider into GPIO26/ADC0", 195.58, 292.1, 2.0))
+    two_pin("R6", "R_kbd", "1M", 236.22, 299.72, "BAT+", "VBAT_SENSE", R_)
+    two_pin("R7", "R_kbd", "1M", 236.22, 309.88, "VBAT_SENSE", "GND", R_)
+    two_pin("C5", "C_kbd", "100n", 279.4, 309.88, "VBAT_SENSE", "GND", C_)
 
-    body = "\n".join(texts + [p for p in parts if p] + wires + labels + ncs)
+    # ================================================ USB + CHARGER ==
+    ux, uy = 60.96, 168.91
+    parts.append(sym_inst("USB_C_16P", "J1", "TYPE-C-31-M-12", ux, uy, 0,
+                          ["A1", "A4", "A5", "A6", "A7", "A8", "A9", "A12",
+                           "B1", "B4", "B5", "B6", "B7", "B8", "B9", "B12", "S1"],
+                          "kbd:USB_C_Receptacle_HRO_TYPE-C-31-M-12"))
+    for ly, net in [(12.7, "VBUS"), (10.16, "VBUS"), (7.62, "VBUS"), (5.08, "VBUS"),
+                    (1.27, "CC1"), (-1.27, "CC2"), (-5.08, "USB_DP"), (-7.62, "USB_DP"),
+                    (-10.16, "USB_DM"), (-12.7, "USB_DM")]:
+        attach(net, ux + 13.97, uy - ly, "R")
+    ncs.append(sch_nc(ux + 13.97, uy + 16.51))
+    ncs.append(sch_nc(ux + 13.97, uy + 19.05))
+    for ly in (-16.51, -19.05, -21.59, -24.13, -26.67):
+        attach("GND", ux - 13.97, uy - ly, "L")
+    two_pin("R1", "R_kbd", "5.1k", 118.11, 167.64, "CC1", "GND", R_)
+    two_pin("R2", "R_kbd", "5.1k", 118.11, 177.8, "CC2", "GND", R_)
+    ex, ey = 60.96, 219.71
+    parts.append(sym_inst("USBLC6-2SC6", "U4", "USBLC6-2SC6", ex, ey, 0,
+                          ["1", "2", "3", "4", "5", "6"], "kbd:SOT-23-6"))
+    attach("USB_DM", ex - 8.89, ey - 2.54, "L")
+    attach("GND", ex - 8.89, ey, "L")
+    attach("USB_DP", ex - 8.89, ey + 2.54, "L")
+    attach("USB_DP", ex + 8.89, ey - 2.54, "R")
+    attach("VBUS", ex + 8.89, ey, "R")
+    attach("USB_DM", ex + 8.89, ey + 2.54, "R")
+    texts.append(sch_text("Li-ion charger, 500mA (2.0k PROG). Charging works with the "
+                          "power switch OFF -- the charger sits before the switch.",
+                          17.78, 240.03, 2.0))
+    cx, cy = 60.96, 254.0
+    parts.append(sym_inst("MCP73831", "U2", "MCP73831-2ACI/OT", cx, cy, 0,
+                          ["1", "2", "3", "4", "5"], "kbd:SOT-23-5"))
+    attach("VBUS", cx - 10.16, cy - 2.54, "L")
+    attach("GND", cx - 10.16, cy + 2.54, "L")
+    attach("BAT+", cx + 10.16, cy - 2.54, "R")
+    attach("STAT", cx + 10.16, cy, "R")
+    attach("PROG", cx + 10.16, cy + 2.54, "R")
+    two_pin("R3", "R_kbd", "2.0k", 118.11, 256.54, "PROG", "GND", R_)
+    two_pin("C1", "C_kbd", "4.7u", 118.11, 266.7, "VBUS", "GND", C_)
+    two_pin("C2", "C_kbd", "4.7u", 118.11, 276.86, "BAT+", "GND", C_)
+    two_pin("R4", "R_kbd", "1k", 60.96, 289.56, "VBUS", "LED_A", R_)
+    # LED1 anode = LED_A (fed from VBUS through R4); cathode = STAT, which
+    # the MCP73831 pulls low while charging.
+    two_pin("LED1", "LED_kbd", "CHG", 118.11, 289.56, "STAT", "LED_A", "kbd:LED_0603")
+    jx, jy = 60.96, 306.07
+    parts.append(sym_inst("Conn_Battery", "J2", "JST-SH-2 SM02B", jx, jy, 0,
+                          ["1", "2"], "kbd:JST_SH_SM02B_2pin_Back"))
+    attach("BAT+", jx + 7.62, jy - 2.54, "R")
+    attach("GND", jx + 7.62, jy + 2.54, "R")
+
+    # ================================================ DEBUG + LED ====
+    texts.append(sch_text("SWD header is placed but NOT routed on the PCB -- route by hand.",
+                          316.23, 184.15, 2.0))
+    dx_, dy_ = 356.87, 200.66
+    parts.append(sym_inst("SWD_HEADER_kbd", "J3", "SWD_DEBUG", dx_, dy_, 0,
+                          ["1", "2", "3"], "kbd:SWD_HEADER_1x03"))
+    attach("SWCLK", dx_ - 5.08, dy_ - 2.54, "L")
+    attach("GND", dx_ - 5.08, dy_, "L")
+    attach("SWDIO", dx_ - 5.08, dy_ + 2.54, "L")
+    parts.append(sym_inst("SW_Push", "SW18", "RESET", dx_, 226.06, 0, ["1", "2"],
+                          "kbd:SW_PUSH_6mm_THT"))
+    attach("RUN", dx_ - 2.54, 226.06, "L")
+    attach("GND", dx_ + 2.54, 226.06, "R")
+    parts.append(sym_inst("SW_Push", "SW19", "BOOTSEL (VERIFY)", dx_, 238.76, 0, ["1", "2"],
+                          "kbd:SW_PUSH_6mm_THT"))
+    attach("BOOTSEL", dx_ - 2.54, 238.76, "L")
+    attach("GND", dx_ + 2.54, 238.76, "R")
+    two_pin("R9", "R_kbd", "330", 419.1, 238.76, "BOOTSEL", "QSPI_SS", R_)
+    # LED2: anode driven from GPIO8 through R12, cathode to GND. The old
+    # sheet had this backwards (anode on GND), which could never light.
+    two_pin("R12", "R_kbd", "330", 419.1, 254.0, "STATUS_LED", "LED2_A", R_)
+    two_pin("LED2", "LED_kbd", "STATUS", 356.87, 254.0, "GND", "LED2_A", "kbd:LED_0603")
+
+    texts.append(sch_text("GPIO map:  ROW0-3 = GPIO0-3   COL0-3 = GPIO4-7   "
+                          "STATUS_LED = GPIO8   VBAT_SENSE = GPIO26/ADC0   "
+                          "gSPI (RM2) = GPIO23/24/25/29   BOOTSEL+RESET = USB bootloader",
+                          12.7, 331.47, 2.2))
+
+    body = "\n".join(texts + frames + [p for p in parts if p] + wires + labels + ncs)
     return f'''(kicad_sch (version 20231120) (generator "eeschema") (generator_version "8.0")
   (uuid "{ROOT_UUID}")
   (paper "A2")
@@ -1322,7 +1414,14 @@ def build_pcb():
     track("LED1", 99.0, 86.0, 1.5, 0.9)
     fps.append(fp_0603("R12", "330", 105.0, 86.0, 0, U("sym", "R12"), "STATUS_LED", "LED2_A"))
     track("R12", 105.0, 86.0, 1.5, 0.9)
-    fps.append(fp_0603("LED2", "STATUS", 111.0, 86.0, 0, U("sym", "LED2"), "LED2_A", "GND", led=True))
+    # POLARITY FIX: pad 1 of fp_0603 is the cathode (it carries the silk
+    # cathode bar), so pad1=GND / pad2=LED2_A puts the anode on the
+    # GPIO-driven side. It was the other way round, which tied the anode
+    # to GND and the cathode to the GPIO through R12 -- an arrangement
+    # that can never light, since it would need the GPIO to go below 0V.
+    # LED1 (charge) was already correct: cathode on STAT, which the
+    # MCP73831 pulls low while charging.
+    fps.append(fp_0603("LED2", "STATUS", 111.0, 86.0, 0, U("sym", "LED2"), "GND", "LED2_A", led=True))
     track("LED2", 111.0, 86.0, 1.5, 0.9)
     fps.append(fp_jst_sh("J2", 100.0, 93.0, 0, U("sym", "J2"), "BAT+", "GND"))
     track("J2", 100.0, 93.0, 2.9, 3.28)
@@ -1705,6 +1804,118 @@ def build_dru(min_annular_ring):
 )
 '''
 
+# ---------------------------------------------------- schematic connectivity
+# The failure mode this exists to catch: a label or wire that sits NEAR a
+# pin instead of exactly ON it. The schematic still looks correct, but the
+# pin is electrically floating. A review of the sister project found exactly
+# that -- labels ~5mm off their pins, silently disconnected -- so this check
+# reads the generated files back and proves every pin is actually landed on.
+#
+# It derives pin positions from the emitted kbd.kicad_sym rather than from
+# the placement code, so the two can't drift apart: change a pin in the
+# library and forget the schematic, and this fails.
+def check_schematic(sch_path, sym_path):
+    import re as _re
+
+    def blocks(text, head):
+        """Yield (name, body) for each top-level (symbol "name" ...) block."""
+        out = []
+        for m in _re.finditer(head, text):
+            depth, i = 0, m.start()
+            while i < len(text):
+                if text[i] == '(':
+                    depth += 1
+                elif text[i] == ')':
+                    depth -= 1
+                    if depth == 0:
+                        break
+                i += 1
+            out.append((m.group(1), text[m.start():i + 1]))
+        return out
+
+    sym = open(sym_path).read()
+    pins = {}          # lib symbol name -> [(lx, ly), ...]
+    # Top-level lib symbols are written at 4-space indent; the per-unit
+    # sub-symbols ("NAME_0_1") sit deeper, so this only picks up the real ones.
+    for name, body in blocks(sym, r'\n    \(symbol "([^"]+)"'):
+        pins[name] = [(float(a), float(b)) for a, b, _r in
+                      _re.findall(r'\(pin \w+ \w+ \(at ([-\d.]+) ([-\d.]+) ([-\d.]+)\)', body)]
+
+    sch = open(sch_path).read()
+    R = lambda a, b: (round(float(a), 3), round(float(b), 3))
+
+    wire_ends = []
+    for a, b, c, d in _re.findall(
+            r'\(wire \(pts \(xy ([-\d.]+) ([-\d.]+)\) \(xy ([-\d.]+) ([-\d.]+)\)\)', sch):
+        wire_ends.append((R(a, b), R(c, d)))
+    anchors = set()   # labels / no-connects: things that terminate a net by themselves
+    for a, b in _re.findall(r'\(global_label "[^"]+" \(shape \w+\) \(at ([-\d.]+) ([-\d.]+)', sch):
+        anchors.add(R(a, b))
+    for a, b in _re.findall(r'\(no_connect \(at ([-\d.]+) ([-\d.]+)\)', sch):
+        anchors.add(R(a, b))
+
+    # Instances. Power ports have their single pin at the placement point.
+    inst = _re.findall(
+        r'\(symbol \(lib_id "kbd:([^"]+)"\) \(at ([-\d.]+) ([-\d.]+) ([-\d.]+)\)', sch)
+    pin_pts = set()
+    for lib, x, y, rot in inst:
+        if lib in POWER_NETS:
+            pin_pts.add(R(x, y))
+
+    landed = set(anchors) | pin_pts
+    for p, q in wire_ends:
+        landed.add(p)
+        landed.add(q)
+
+    errs, checked = [], 0
+    for lib, x, y, rot in inst:
+        if lib in POWER_NETS:
+            continue
+        cx, cy, rr = float(x), float(y), float(rot)
+        if lib not in pins:
+            errs.append("no library symbol for placed instance {!r}".format(lib))
+            continue
+        for lx, ly in pins[lib]:
+            # Sheet is Y-down while symbol pin Y is authored Y-up.
+            if rr == 0:
+                px, py = cx + lx, cy - ly
+            elif rr == 180:
+                px, py = cx - lx, cy + ly
+            elif rr == 90:
+                px, py = cx + ly, cy + lx
+            elif rr == 270:
+                px, py = cx - ly, cy - lx
+            else:
+                errs.append("unsupported instance rotation {} on {}".format(rr, lib))
+                continue
+            checked += 1
+            pin_pts.add((round(px, 3), round(py, 3)))
+            if (round(px, 3), round(py, 3)) not in landed:
+                errs.append("{} pin at ({:g},{:g}) has nothing attached "
+                            "(floating)".format(lib, px, py))
+
+    # A pin can look "landed" simply because a wire ends on it while the
+    # wire's OTHER end goes nowhere -- delete a power port and the pin
+    # still passes, but the net is broken. So every wire end must itself
+    # terminate on a pin, a label, a no-connect, or another wire.
+    from collections import Counter as _Counter
+    endpoint_uses = _Counter()
+    for p, q in wire_ends:
+        endpoint_uses[p] += 1
+        endpoint_uses[q] += 1
+    for p, q in wire_ends:
+        for e in (p, q):
+            if e in pin_pts or e in anchors or endpoint_uses[e] >= 2:
+                continue
+            errs.append("wire end at ({:g},{:g}) dangles -- no pin, label, "
+                        "no-connect or other wire there".format(*e))
+
+    if errs:
+        raise AssertionError("schematic connectivity ({} problems):\n  {}".format(
+            len(errs), "\n  ".join(errs[:25])))
+    return "schematic: {} pins, every one landed on a wire/label/power port/no-connect".format(checked)
+
+
 # ---------------------------------------------------- bounding-box overlap scan
 def _expected_overlap(r1, r2):
     """Each key's diode is deliberately tucked under its own switch (the
@@ -1798,8 +2009,12 @@ def export_libs():
         with open(os.path.join(pretty, f"{name}.kicad_mod"), "w") as f:
             f.write(txt + "\n")
     sym = build_lib_symbols().replace('(symbol "kbd:', '(symbol "')
-    with open(os.path.join(PRJDIR, "kbd.kicad_sym"), "w") as f:
+    sym_path = os.path.join(PRJDIR, "kbd.kicad_sym")
+    with open(sym_path, "w") as f:
         f.write(f'(kicad_symbol_lib (version 20231120) (generator "kicad_symbol_editor") (generator_version "8.0")\n{sym})\n')
+    # Now that the symbol library exists on disk, read both files back and
+    # prove every schematic pin is actually connected.
+    print(check_schematic(os.path.join(PRJDIR, f"{PROJ}.kicad_sch"), sym_path))
     with open(os.path.join(PRJDIR, "fp-lib-table"), "w") as f:
         f.write('(fp_lib_table\n  (version 7)\n  (lib (name "kbd")(type "KiCad")(uri "${KIPRJMOD}/kbd.pretty")(options "")(descr "project macro pad footprints"))\n)\n')
     with open(os.path.join(PRJDIR, "sym-lib-table"), "w") as f:

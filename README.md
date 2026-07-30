@@ -149,6 +149,66 @@ facing the keys is the better trade — eight matrix nets versus four radio
 nets — and an antenna wants a board edge pointing away from everything else.
 The sister keyboard makes the same call for the same reason.
 
+## Schematic
+
+The sheet uses the **same seven groupings as the PCB**, each in a dashed
+frame with a title, so the two documents read the same way.
+
+It was previously one flat sea of net labels — 212 of them, 41% just power
+rails. Now:
+
+| | Before | After |
+|---|---|---|
+| Global labels | 212 | 126 |
+| Power ports | 0 | 86 |
+| Wires | 32 | 118 |
+| Block frames | 0 | 7 |
+
+Power rails (`GND`, `+3V3`, `VSYS`, `VBUS`, `BAT+`) are drawn as proper
+**power port symbols** on short stub wires instead of text. KiCad resolves a
+power port by the name of its hidden power pin, so the symbol name, `Value`
+and pin name are deliberately kept identical — change one without the others
+and the net silently splits.
+
+Global labels are kept for signals that genuinely **leave their block**
+(`ROW*`/`COL*`, `QSPI_*`, `RM2_*`, `USB_D*`, `SWCLK`/`SWDIO`, …). Drawing
+those as wires across the sheet would be far *less* readable — a good
+schematic mixes both, and the split here is by scope, not convenience.
+
+`J2` also got a real 2-pin connector symbol; it had been borrowing the
+resistor symbol, which read as "there is a resistor here".
+
+### Connectivity is checked, not assumed
+
+`check_schematic()` reads the generated `.kicad_sch` and `.kicad_sym` back,
+recomputes every pin's absolute position from the library (so placement code
+and library can't drift), and asserts:
+
+1. every pin has a wire end, label, power port or no-connect **exactly** on
+   it, and
+2. every wire end terminates on a pin, label, no-connect or another wire.
+
+Check 2 exists because check 1 alone is fooled by a dangling wire: delete a
+power port and the pin still looks connected while the net is broken. All
+four failure modes are verified to trip the assertion (nudged label, deleted
+power port, deleted wire, moved symbol) — 263 pins currently pass.
+
+The one deliberate difference from the PCB: the 16 switch→diode nets are
+**unnamed local nets** in the schematic (they're just a visible wire between
+the two parts), while the PCB names them `N_R{r}C{c}`. Connectivity is
+identical and both files come from the same generator, so they can't drift —
+only the auto-generated name differs, and re-running "Update PCB from
+Schematic" would simply rename those 16 nets.
+
+### A bug this surfaced
+
+Drawing the status LED properly exposed that **LED2 was wired backwards** —
+anode on `GND`, cathode to GPIO8 through R12. It could never light, since
+that needs the GPIO below 0 V. Now anode on the GPIO side, cathode to `GND`,
+fixed in both the schematic and the footprint's pad assignment. (LED1, the
+charge indicator, was already correct: cathode on `STAT`, which the MCP73831
+pulls low while charging.)
+
 ## Fab limits — JLCPCB, 4-layer / 1oz outer copper
 
 Board Setup → Design Rules → Pre-defined Sizes is populated, so track widths
