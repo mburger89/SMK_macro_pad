@@ -20,6 +20,11 @@ testfile123
 # all regenerable by re-running the tool that produced them.
 bridge-output/
 
+# Pre-edit snapshot the bridge drops beside any schematic or library file it
+# rewrites. Useful for an undo in the moment, noise in history -- git already
+# holds the previous version.
+*.bak
+
 # ad-hoc floorplan diagram -- not produced by the build, would go stale
 floorplan.svg
 fp2.svg
