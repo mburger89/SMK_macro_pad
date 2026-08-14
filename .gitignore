@@ -23,3 +23,6 @@ fp2.svg
 # kicad-happy analyzer output -- ~6.5MB of regenerable JSON per run.
 # Run folders ignored; manifest.json kept so run history survives.
 smk_macropad/analysis/*/
+
+# heal_nets.py intermediate output -- the healed board is installed in place
+*.healed.kicad_pcb
