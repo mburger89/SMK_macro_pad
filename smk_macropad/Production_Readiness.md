@@ -1,6 +1,36 @@
 # SMK Macropad — Production Readiness
 
+> ## ⚠️ Do not run "Update Footprints from Library" on this board
+>
+> **Tools → Update Footprints from Library breaks SW18 and SW19.** Both 6 mm THT
+> tactile switches are mounted on the **back**, and the update re-places their
+> pads without preserving the mirrored orientation, so **pad 1 and pad 2 swap
+> sides**. RUN and BOOTSEL then land on the GND pads. Observed damage: 6 shorts,
+> 6 hole-clearance errors, 4 solder-mask bridges, 6 unconnected items.
+>
+> It gives no warning while doing this — the report prints
+> `(no changes)` for **all 89 footprints**, including the two it just broke.
+>
+> This is not a defect in `kbd.pretty/SW_PUSH_6mm_THT.kicad_mod`. That footprint
+> is correct: pad 1 at y −2.25, pad 2 at y +2.25, matching the board. The fault
+> is in how the update handles back-mounted footprints.
+>
+> The 6 `lib_footprint_mismatch` DRC warnings tempt you to run it. **Don't.**
+> Those warnings are cosmetic — redundant rotation angles the board generator
+> baked into pad definitions. The copper was measured and is correct in all six
+> cases (C23, C24, LED2, J1, SW18, SW19).
+>
+> If you ever must run it, commit first, and afterwards check SW18/SW19 pad 1 is
+> at y = 123.45 (not 127.95). Recovery is `git checkout` of the .kicad_pcb
+> followed by **File → Revert** in KiCad — Undo does not reliably back it out.
+
 **Verdict: NOT ready to order. One hard blocker remains, and it needs ~1.7 mm of copper in KiCad.**
+
+> **Stale as of 2026-08-14.** Both blockers below are resolved: `VREG_VIN` is on
+> `+3V3` and fully routed (DRC reports 0 unconnected), and DRC has been re-run
+> against the current board. The RF keepout has also been corrected to the RM2
+> datasheet. Outstanding items are now the 32 accepted DRC warnings — see the
+> commit history.
 
 Everything else is either already fixed, a known consigned-parts decision, or optional polish.
 
