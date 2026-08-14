@@ -16,6 +16,10 @@ testfile123
 # KiCad DRC report -- regenerable from Inspect -> Design Rules Checker
 *.rpt
 
+# kicad-agent-bridge output -- DRC/ERC reports and exports it writes per run,
+# all regenerable by re-running the tool that produced them.
+bridge-output/
+
 # ad-hoc floorplan diagram -- not produced by the build, would go stale
 floorplan.svg
 fp2.svg
