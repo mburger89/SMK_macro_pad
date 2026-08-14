@@ -24843,4 +24843,410 @@
 		)
 	)
 	(embedded_fonts no)
+	(symbol
+		(lib_id "kbd:C_kbd")
+		(at 541.02 101.6 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "73c88deb-9e6b-4dab-8d73-6df41f8cb1d1")
+		(property "Reference" "C23"
+			(at 541.02 96.52 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "100n"
+			(at 541.02 106.67999999999999 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" "kbd:RC_0603"
+			(at 541.02 101.6 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 541.02 101.6 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Manufacturer" "YAGEO" (at 0 0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "LCSC" "C14663" (at 0 0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "MPN" "CC0603KRX7R9BB104" (at 0 0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(pin "1"
+			(uuid "ba8908ec-64ef-46a7-a509-dfd602614cfc")
+		)
+		(pin "2"
+			(uuid "6093d10f-56bb-4e9a-8377-4d2af1e3a413")
+		)
+		(instances
+			(project "smk_macropad"
+				(path "/b7035047-c02b-51c2-a857-ab0b515f3e9b"
+					(reference "C23")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 537.21 101.6) (xy 534.67 101.6)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "ef50078c-fde0-4952-8321-fb1a804c2231")
+	)
+	(symbol
+		(lib_id "kbd:+3V3")
+		(at 534.67 101.6 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "6d9c95d9-82d5-4188-9339-6fa89b435fc2")
+		(property "Reference" "#PWR087"
+			(at 534.67 101.6 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "+3V3"
+			(at 534.67 97.78999999999999 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "106a79a0-b249-4b2d-82ed-164c6cb21330")
+		)
+		(instances
+			(project "smk_macropad"
+				(path "/b7035047-c02b-51c2-a857-ab0b515f3e9b"
+					(reference "#PWR087")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 544.8299999999999 101.6) (xy 547.37 101.6)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "f2817515-5b0d-4214-bc00-66aa967f7e39")
+	)
+	(symbol
+		(lib_id "kbd:GND")
+		(at 547.37 101.6 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "02b7840f-1194-46f2-9315-414cd429467d")
+		(property "Reference" "#PWR088"
+			(at 547.37 101.6 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "GND"
+			(at 547.37 105.41 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "19925ab8-575f-4d2a-afb9-8595ad055505")
+		)
+		(instances
+			(project "smk_macropad"
+				(path "/b7035047-c02b-51c2-a857-ab0b515f3e9b"
+					(reference "#PWR088")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(symbol
+		(lib_id "kbd:C_kbd")
+		(at 541.02 111.76 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom yes)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "093f758a-786b-4803-a809-868bc456e064")
+		(property "Reference" "C24"
+			(at 541.02 106.68 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "4.7u"
+			(at 541.02 116.84 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Footprint" "kbd:RC_0603"
+			(at 541.02 111.76 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Datasheet" ""
+			(at 541.02 111.76 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Manufacturer" "SAMSUNG" (at 0 0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "LCSC" "C19666" (at 0 0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(property "MPN" "CL10A475KO8NNNC" (at 0 0 0)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+				(hide yes)
+			)
+		)
+		(pin "1"
+			(uuid "dd6ad1e0-cc79-40ad-9961-6ea7835bb61f")
+		)
+		(pin "2"
+			(uuid "2a1416b5-f89b-4b48-a440-1a58012784d9")
+		)
+		(instances
+			(project "smk_macropad"
+				(path "/b7035047-c02b-51c2-a857-ab0b515f3e9b"
+					(reference "C24")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 537.21 111.76) (xy 534.67 111.76)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "67ab023f-6cf3-483f-9b62-3c2c6514fa64")
+	)
+	(symbol
+		(lib_id "kbd:+3V3")
+		(at 534.67 111.76 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "b94ab804-acde-4b08-9784-d495e88d0440")
+		(property "Reference" "#PWR089"
+			(at 534.67 111.76 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "+3V3"
+			(at 534.67 107.95 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "2e512307-45eb-42fb-88cb-7ab65cf2eadb")
+		)
+		(instances
+			(project "smk_macropad"
+				(path "/b7035047-c02b-51c2-a857-ab0b515f3e9b"
+					(reference "#PWR089")
+					(unit 1)
+				)
+			)
+		)
+	)
+	(wire
+		(pts
+			(xy 544.8299999999999 111.76) (xy 547.37 111.76)
+		)
+		(stroke
+			(width 0)
+			(type default)
+		)
+		(uuid "655a5abf-eb43-40c5-a5fb-0f22258af468")
+	)
+	(symbol
+		(lib_id "kbd:GND")
+		(at 547.37 111.76 0)
+		(unit 1)
+		(body_style 1)
+		(exclude_from_sim no)
+		(in_bom no)
+		(on_board yes)
+		(in_pos_files yes)
+		(dnp no)
+		(fields_autoplaced yes)
+		(uuid "4e84b7fa-15bd-48b8-acf6-b07e81090c71")
+		(property "Reference" "#PWR090"
+			(at 547.37 111.76 0)
+			(hide yes)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(property "Value" "GND"
+			(at 547.37 115.57000000000001 0)
+			(show_name no)
+			(do_not_autoplace no)
+			(effects
+				(font
+					(size 1.27 1.27)
+				)
+			)
+		)
+		(pin "1"
+			(uuid "d707a697-e0b9-4191-9357-a83d2a49e45d")
+		)
+		(instances
+			(project "smk_macropad"
+				(path "/b7035047-c02b-51c2-a857-ab0b515f3e9b"
+					(reference "#PWR090")
+					(unit 1)
+				)
+			)
+		)
+	)
 )

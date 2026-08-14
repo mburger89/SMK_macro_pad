@@ -1847,17 +1847,17 @@ def check_schematic(sch_path, sym_path):
 
     wire_ends = []
     for a, b, c, d in _re.findall(
-            r'\(wire \(pts \(xy ([-\d.]+) ([-\d.]+)\) \(xy ([-\d.]+) ([-\d.]+)\)\)', sch):
+            r'\(wire\s*\(pts\s*\(xy ([-\d.]+) ([-\d.]+)\)\s*\(xy ([-\d.]+) ([-\d.]+)\)', sch):
         wire_ends.append((R(a, b), R(c, d)))
     anchors = set()   # labels / no-connects: things that terminate a net by themselves
-    for a, b in _re.findall(r'\(global_label "[^"]+" \(shape \w+\) \(at ([-\d.]+) ([-\d.]+)', sch):
+    for a, b in _re.findall(r'\(global_label "[^"]+"\s*\(shape \w+\)\s*\(at ([-\d.]+) ([-\d.]+)', sch):
         anchors.add(R(a, b))
-    for a, b in _re.findall(r'\(no_connect \(at ([-\d.]+) ([-\d.]+)\)', sch):
+    for a, b in _re.findall(r'\(no_connect\s*\(at ([-\d.]+) ([-\d.]+)\)', sch):
         anchors.add(R(a, b))
 
     # Instances. Power ports have their single pin at the placement point.
     inst = _re.findall(
-        r'\(symbol \(lib_id "kbd:([^"]+)"\) \(at ([-\d.]+) ([-\d.]+) ([-\d.]+)\)', sch)
+        r'\(symbol\s*\(lib_id "kbd:([^"]+)"\)\s*\(at ([-\d.]+) ([-\d.]+) ([-\d.]+)\)', sch)
     pin_pts = set()
     for lib, x, y, rot in inst:
         if lib in POWER_NETS:
@@ -1911,6 +1911,15 @@ def check_schematic(sch_path, sym_path):
             errs.append("wire end at ({:g},{:g}) dangles -- no pin, label, "
                         "no-connect or other wire there".format(*e))
 
+    # Guard against silent vacuous success. This check once "passed" with 0
+    # pins because the file had been re-saved by KiCad into a multi-line
+    # format the regexes no longer matched -- reporting all-clear on an empty
+    # set is worse than not checking at all.
+    if checked < 100:
+        raise AssertionError(
+            "schematic connectivity: only {} pins found -- the parser matched "
+            "almost nothing, so this result is meaningless. The .kicad_sch "
+            "format has probably changed.".format(checked))
     if errs:
         raise AssertionError("schematic connectivity ({} problems):\n  {}".format(
             len(errs), "\n  ".join(errs[:25])))
@@ -2060,4 +2069,8 @@ def main():
     main_orig()
     export_libs()
 
-main()
+
+# Guarded so the module can be imported (e.g. by verification scripts)
+# without regenerating anything -- importing used to run the whole build.
+if __name__ == "__main__":
+    main()
