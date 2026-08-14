@@ -23228,7 +23228,7 @@
 		)
 	)
 	(zone
-		(layers "F.Cu" "B.Cu")
+		(layers "F.Cu" "In1.Cu" "In2.Cu" "B.Cu")
 		(uuid "d02983c2-defa-5e3d-9a93-56dd4bcf5593")
 		(name "antenna_keepout")
 		(hatch edge 0.508)
@@ -26353,5 +26353,25 @@
 		(layers "F.Cu" "B.Cu")
 		(net "GND")
 		(uuid "9f46377d-02be-4e4e-892a-71cd893e5e4a")
+	)
+	(zone
+		(net "GND")
+		(layer "In2.Cu")
+		(uuid "9b7283d3-9ec2-4dfa-860d-d824a0d1eaf5")
+		(hatch edge 0.5)
+		(connect_pads
+			(clearance 0.5)
+		)
+		(min_thickness 0.25)
+		(fill yes
+			(thermal_gap 0.5)
+			(thermal_bridge_width 0.5)
+			(island_removal_mode 0)
+		)
+		(polygon
+			(pts
+				(xy 138.4 119.1) (xy 258.4 119.1) (xy 258.4 208.5) (xy 138.4 208.5)
+			)
+		)
 	)
 )
