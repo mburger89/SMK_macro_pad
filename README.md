@@ -50,8 +50,17 @@ fresh board layout sized for 16 keys instead of 59.
 | RM2 gSPI data/nIRQ | GPIO24 | RM2_DATA (→ RM2_DOUT via 470Ω, RM2_NIRQ via 10kΩ) |
 | RM2 gSPI CS | GPIO25 | RM2_CS |
 | RM2 gSPI CLK | GPIO29 | RM2_SCLK |
-| Battery sense | GPIO26/ADC0 | VBAT_SENSE |
+| Battery sense | GPIO26/ADC0 | VBAT_SENSE (see firmware note below) |
 | SWD | GPIO24(SWCLK)/GPIO25(SWDIO)* | SWCLK/SWDIO |
+
+**Firmware note — VBAT_SENSE settling.** The divider (R6/R7, 1M/1M) is
+filtered by C5 (100nF), giving an RC time constant of ~50 ms (500 kΩ
+Thevenin × 100 nF). After power-on the node needs ~250 ms (5τ) to reach
+its final value — verified in ngspice: 1.17 V at 50 ms, 1.838 V at 250 ms,
+1.849 V at 400 ms against a 1.850 V final. **Wait ~300–400 ms after boot
+before trusting the first battery reading.** Steady-state sampling is
+exact (C5 swamps the ADC's ~5 pF sample cap; simulated error < 0.001 LSB),
+so no read-averaging or throwaway reads are needed once settled.
 
 \* RP2040's dedicated SWCLK/SWDIO pins (24/25 on the QFN-56 pinout) are
 separate from the GPIO24/25 numbers used above for RM2 — same pin-number

@@ -19,3 +19,7 @@ testfile123
 # ad-hoc floorplan diagram -- not produced by the build, would go stale
 floorplan.svg
 fp2.svg
+
+# kicad-happy analyzer output -- ~6.5MB of regenerable JSON per run.
+# Run folders ignored; manifest.json kept so run history survives.
+smk_macropad/analysis/*/

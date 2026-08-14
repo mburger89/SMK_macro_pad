@@ -1161,8 +1161,9 @@ def build_schematic():
     attach("USB_DP", ex + 8.89, ey - 2.54, "R")
     attach("VBUS", ex + 8.89, ey, "R")
     attach("USB_DM", ex + 8.89, ey + 2.54, "R")
-    texts.append(sch_text("Li-ion charger, 500mA (2.0k PROG). Charging works with the "
-                          "power switch OFF -- the charger sits before the switch.",
+    texts.append(sch_text("Li-ion charger, 150mA / ~1C for a 150mAh cell (6.8k PROG). "
+                          "Charging works with the power switch OFF -- the charger "
+                          "sits before the switch.",
                           17.78, 240.03, 2.0))
     cx, cy = 60.96, 254.0
     parts.append(sym_inst("MCP73831", "U2", "MCP73831-2ACI/OT", cx, cy, 0,
@@ -1172,7 +1173,7 @@ def build_schematic():
     attach("BAT+", cx + 10.16, cy - 2.54, "R")
     attach("STAT", cx + 10.16, cy, "R")
     attach("PROG", cx + 10.16, cy + 2.54, "R")
-    two_pin("R3", "R_kbd", "2.0k", 118.11, 256.54, "PROG", "GND", R_)
+    two_pin("R3", "R_kbd", "6.8k", 118.11, 256.54, "PROG", "GND", R_)
     two_pin("C1", "C_kbd", "4.7u", 118.11, 266.7, "VBUS", "GND", C_)
     two_pin("C2", "C_kbd", "4.7u", 118.11, 276.86, "BAT+", "GND", C_)
     two_pin("R4", "R_kbd", "1k", 60.96, 289.56, "VBUS", "LED_A", R_)
@@ -1401,7 +1402,7 @@ def build_pcb():
     # Row 1 the charger proper, row 2 both LEDs side by side so the
     # indicators are together, then the battery connector below.
     for ref, val, n1, n2, px in [("C1", "4.7u", "VBUS", "GND", 93.0),
-                                 ("R3", "2.0k", "PROG", "GND", 107.0),
+                                 ("R3", "6.8k", "PROG", "GND", 107.0),
                                  ("C2", "4.7u", "BAT+", "GND", 111.0)]:
         fps.append(fp_0603(ref, val, px, 79.0, 0, U("sym", ref), n1, n2))
         track(ref, px, 79.0, 1.5, 0.9)

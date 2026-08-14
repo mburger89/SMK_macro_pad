@@ -1,0 +1,82 @@
+{
+  "version": 1,
+  "project": "smk_macropad.kicad_pro",
+  "current": "2026-08-02_2311",
+  "runs": {
+    "2026-08-02_2212": {
+      "source_hashes": {
+        "smk_macropad.kicad_sch": "sha256:720c346b41273a4d1d5e04236765311b125c060dd9753321df91a79626bd4753",
+        "smk_macropad.kicad_pcb": "sha256:bbec80240f91ba072d1c0c1b2f454424e48b48c6ddab597e07e80a4c4975afde",
+        "schematic.json": "sha256:6b77fcc4ece1f0b542d8511780b78495af9ddcd9590c78eccb48ad81a0661134",
+        "pcb.json": "sha256:7ba374da224e81008bd0e8e752aeb0b8c13dd746a398525c582aeca48bbc4ef6"
+      },
+      "outputs": {
+        "schematic": "schematic.json",
+        "pcb": "pcb.json",
+        "cross_analysis": "cross_analysis.json",
+        "emc": "emc.json"
+      },
+      "scripts": {
+        "schematic": "analyze_schematic.py smk_macropad.kicad_sch"
+      },
+      "generated": "2026-08-02T22:19:59-07:00",
+      "pinned": false
+    },
+    "2026-08-02_2222": {
+      "source_hashes": {
+        "smk_macropad.kicad_sch": "sha256:fe9c23e1305768baa285f0d39d5fb72c17494a5dbfb5624ffcfb7c729299a385",
+        "schematic.json": "sha256:ea55947ee71ce5f7f9df288addae7d2c2609921b8e247fde3ea61e0b1792ac2f"
+      },
+      "outputs": {
+        "schematic": "schematic.json",
+        "pcb": "pcb.json",
+        "cross_analysis": "cross_analysis.json",
+        "emc": "emc.json",
+        "spice": "spice.json"
+      },
+      "scripts": {
+        "schematic": "analyze_schematic.py smk_macropad.kicad_sch"
+      },
+      "generated": "2026-08-02T22:36:57-07:00",
+      "pinned": false
+    },
+    "2026-08-02_2259": {
+      "source_hashes": {
+        "smk_macropad.kicad_sch": "sha256:9408ecdd19479130fa6294c32b14ae8bba3c42ee83f5a0ebd0cb853791bf5439"
+      },
+      "outputs": {
+        "schematic": "schematic.json",
+        "pcb": "pcb.json",
+        "cross_analysis": "cross_analysis.json",
+        "emc": "emc.json",
+        "spice": "spice.json"
+      },
+      "scripts": {
+        "schematic": "analyze_schematic.py smk_macropad.kicad_sch"
+      },
+      "generated": "2026-08-02T23:02:38-07:00",
+      "pinned": false
+    },
+    "2026-08-02_2311": {
+      "source_hashes": {
+        "smk_macropad.kicad_pcb": "sha256:9b4b063b72a9d83e950875dd2ca32238f93655ffb1d06613c3bad4a6f3610e9e",
+        "schematic.json": "sha256:433bc8aaf854acba01239058d4cd06849656d9539ff474872cbb77380b157b5a",
+        "pcb.json": "sha256:6706ae9ec74bc757bedf35ad979faf48a4f0a8411a76171799cf47469c0f5993",
+        "smk_macropad.kicad_sch": "sha256:c6d4cdbfccdd5220031fef093a58050d205562f9c2cc5d2d9af1a51079817c07"
+      },
+      "outputs": {
+        "schematic": "schematic.json",
+        "pcb": "pcb.json",
+        "cross_analysis": "cross_analysis.json",
+        "emc": "emc.json",
+        "spice": "spice.json",
+        "thermal": "thermal.json"
+      },
+      "scripts": {
+        "pcb": "analyze_pcb.py smk_macropad.kicad_pcb"
+      },
+      "generated": "2026-08-14T08:39:19-07:00",
+      "pinned": false
+    }
+  }
+}
