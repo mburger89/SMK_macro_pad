@@ -13867,7 +13867,7 @@
 		(layer "Edge.Cuts")
 		(uuid "3e0c97ac-95bf-5d71-ab1e-47dff61f25e1")
 	)
-	(gr_text "SMK MACRO PAD 4x4 \n-- RP2040 + RM2 (UNROUTED)"
+	(gr_text "SMK MACRO PAD 4x4 \n-- RP2040 + RM2  rev A"
 		(at 145.1 123.7 0)
 		(layer "F.SilkS")
 		(uuid "2eaea084-adbe-5348-8106-fda214d4855d")

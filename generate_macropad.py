@@ -1455,7 +1455,7 @@ def build_pcb():
             f'(stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "{NU("edge")}"))')
     # Shortened and moved into the thin north strip above the matrix --
     # the old text sat at y=105, off the bottom of the repacked board.
-    title = (f'  (gr_text "SMK MACRO PAD 4x4 -- RP2040 + RM2 (UNROUTED)" '
+    title = (f'  (gr_text "SMK MACRO PAD 4x4 -- RP2040 + RM2  rev A" '
              f'(at 8 4) (layer "F.SilkS") (uuid "{NU("gt")}")\n'
              f'    (effects (font (size 2 2) (thickness 0.3)) (justify left)))')
     # RM2's own antenna is integrated inside the module; the keepout below is
