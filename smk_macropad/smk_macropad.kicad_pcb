@@ -3503,7 +3503,7 @@
 	(footprint "kbd:LED_0603"
 		(layer "F.Cu")
 		(uuid "92f9aa53-806c-53fe-a4ab-09c8b6a1a855")
-		(at 227.4 145.9 90)
+		(at 227.4 145.9 270)
 		(property "Reference" "LED2"
 			(at 0 -1.5 90)
 			(layer "F.SilkS")
@@ -3608,7 +3608,7 @@
 			(size 0.9 1)
 			(layers "F.Cu" "F.Mask" "F.Paste")
 			(roundrect_rratio 0.25)
-			(net "LED2_A")
+			(net "GND")
 			(uuid "3c6c351b-c622-5328-be7c-7ebfb9a3e022")
 		)
 		(pad "2" smd roundrect
@@ -3616,7 +3616,7 @@
 			(size 0.9 1)
 			(layers "F.Cu" "F.Mask" "F.Paste")
 			(roundrect_rratio 0.25)
-			(net "GND")
+			(net "LED2_A")
 			(uuid "7da70947-95a4-500f-9733-0a9ecffbf09f")
 		)
 		(embedded_fonts no)
