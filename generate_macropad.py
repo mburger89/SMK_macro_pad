@@ -55,7 +55,7 @@ this design, not copied coordinate-for-coordinate from the keyboard.
 
 Files are written in KiCad 8 format, which KiCad 9/10 open natively.
 """
-import uuid, os, json
+import uuid, os, json, sys
 
 OUT = os.path.dirname(os.path.abspath(__file__))
 PROJ = "smk_macropad"
@@ -1944,8 +1944,41 @@ def check_overlaps():
     return unexpected, expected
 
 # ============================================================ main =========
+def guard_existing_board():
+    """Refuse to clobber a board that has been routed or hand-edited.
+
+    Learned the hard way. This generator emits an UNROUTED board using its own
+    placement, so the files it writes are build artifacts only up until someone
+    opens KiCad. After that the .kicad_pcb is the source of truth for layout,
+    and re-running this script silently destroys it -- in the incident that
+    prompted this guard that meant 779 routed track segments, 65 vias, 70
+    hand-placed footprints, a fixed LED2 polarity and every populated MPN,
+    all gone in one command. It was recoverable only because the board
+    happened to be committed.
+
+    Pass --force to override (and commit first).
+    """
+    path = os.path.join(PRJDIR, f"{PROJ}.kicad_pcb")
+    if "--force" in sys.argv or not os.path.exists(path):
+        return
+    t = open(path).read()
+    segs = t.count("(segment")
+    vias = t.count("(via\n") + t.count("(via ")
+    if segs or vias:
+        raise SystemExit(
+            f"\nREFUSING to regenerate: {path}\n"
+            f"  already contains {segs} track segments and {vias} vias.\n\n"
+            "  Regenerating writes an UNROUTED board and would destroy that\n"
+            "  routing, along with any hand placement and populated MPNs.\n"
+            "  The board file is the source of truth for layout once it has\n"
+            "  been opened in KiCad.\n\n"
+            "  If you really mean to: commit the board first, then re-run\n"
+            "  with --force.\n")
+
+
 def main():
     FPBOX.clear()
+    guard_existing_board()
     print(check_fab_limits())
     sch = build_schematic()
     pcb = build_pcb()
