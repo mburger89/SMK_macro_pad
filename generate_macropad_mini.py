@@ -350,3 +350,115 @@ def _expected_overlap_mini(r1, r2):
             (r2 in sw and r1 in BAND_REFS))
 
 gm._expected_overlap = _expected_overlap_mini
+
+
+# ============================================================ PCB ==========
+# ref -> (side, x, y, halfx, halfy). Parallel to gm.FPBOX, but carries the
+# side, which check_back_clearance() needs and FPBOX does not record.
+PLACED = {}
+
+def place(ref, side, x, y, halfx, halfy, rot=0, band=None):
+    """Register a footprint's courtyard with both registries at once."""
+    if rot in (90, 270):
+        halfx, halfy = halfy, halfx
+    gm.FPBOX.append((ref, x, y, halfx, halfy))
+    PLACED[ref] = (side, x, y, halfx, halfy)
+    if band:
+        BAND_REFS.add(ref)
+
+
+def place_box(ref, side, xlo, xhi, ylo, yhi, band=None):
+    """place() for footprints whose courtyard is not centred on the origin --
+    the Gateron socket (-9.7..+7.9 in X) and the USB-C receptacle."""
+    place(ref, side, (xlo + xhi) / 2, (ylo + yhi) / 2,
+          (xhi - xlo) / 2, (yhi - ylo) / 2, band=band)
+
+
+def build_pcb():
+    fps = []
+    gm.FPBOX.clear()
+    PLACED.clear()
+    BAND_REFS.clear()
+
+    # ---------------------------------------------- KEY MATRIX -------
+    # The fixed point. 19.05mm pitch is mechanical, so this rectangle is
+    # what every other number on the board is fitted around.
+    for i, (r, c) in enumerate(gm.KEYS):
+        x, y = key_xy(r, c)
+        n_sw = f"N_R{r}C{c}"
+        fps.append(gm.fp_gateron(f"SW{i+1}", x, y, n_sw, f"COL{c}",
+                                 gm.U("sym", f"SW{i+1}")))
+        # the socket's back courtyard is asymmetric: -9.7 .. +7.9 in X
+        place_box(f"SW{i+1}", "B", x - 9.7, x + 7.9, y - 7.5, y + 7.5)
+        # Each key's diode tucks under its own switch. rot=270, so its
+        # courtyard is the 2.5 x 1.15mm land turned on its side -- pass the
+        # rotation to place() or the checks scan the wrong extents.
+        fps.append(gm.fp_diode(f"D{i+1}", x - 8.5, y + 1.0, 270, f"ROW{r}",
+                               n_sw, gm.U("sym", f"D{i+1}")))
+        place(f"D{i+1}", "B", x - 8.5, y + 1.0, 2.5, 1.15, rot=270)
+
+    # ---------------------------------------------- NORTH STRIP ------
+    # The only full-width band with no keys in it, so everything that needs
+    # a board edge, a user's finger or a line of sight lives here.
+
+    # Power switch on the WEST edge: fp_slide's lever points local -Y, and
+    # rot=90 turns that into board -X, straight out through the edge.
+    fps.append(gm.fp_slide("SW17", 3.45, 8.75, 90, gm.U("sym", "SW17"),
+                           {1: "VSYS", 2: "EN_LDO", 3: "GND"}))
+    place("SW17", "F", 3.45, 8.75, 5.3, 3.1, rot=90)
+
+    # USB-C on the NORTH edge (the one placement the user fixed). rot=180
+    # points the mouth toward -Y with the pads south of it.
+    usb_net = {"A1": "GND", "B12": "GND", "A12": "GND", "B1": "GND", "S1": "GND",
+               "A4": "VBUS", "B9": "VBUS", "A9": "VBUS", "B4": "VBUS",
+               "A5": "CC1", "B5": "CC2", "A6": "USB_DP", "B6": "USB_DP",
+               "A7": "USB_DM", "B7": "USB_DM", "A8": None, "B8": None}
+    # Courtyard is 5.32 either side in X, but -4.15 .. +5.27 in Y, and rot=180
+    # flips that to -5.27 .. +4.15 -- hence place_box rather than place.
+    ux, uy = 16.60, 4.60
+    fps.append(gm.fp_usbc("J1", ux, uy, 180, gm.U("sym", "J1"), usb_net))
+    place_box("J1", "F", ux - 5.32, ux + 5.32, uy - 4.15, uy + 5.27)
+
+    fps.append(gm.fp_sot23_5("U4", "USBLC6-2SC6", 27.00, 4.00, 0,
+                             gm.U("sym", "U4"),
+                             {1: "USB_DM", 2: "GND", 3: "USB_DP", 4: "USB_DP",
+                              5: "VBUS", 6: "USB_DM"}, npins=6))
+    place("U4", "F", 27.00, 4.00, 1.7, 2.0)
+
+    # Front-side passives and indicators, west to east along the top.
+    for ref, val, n1, n2, px, py, led in [
+            ("R1", "5.1k", "CC1", "GND", 32.50, 4.00, False),
+            ("R2", "5.1k", "CC2", "GND", 37.00, 4.00, False),
+            ("LED2", "STATUS", "GND", "LED2_A", 41.50, 4.00, True),
+            ("R12", "330", "STATUS_LED", "LED2_A", 46.00, 4.00, False),
+            ("LED1", "CHG", "STAT", "LED_A", 50.50, 4.00, True),
+            ("R10", "470", "RM2_DATA", "RM2_DOUT", 55.50, 4.00, False),
+            ("R11", "10k", "RM2_DATA", "RM2_NIRQ", 55.50, 8.50, False)]:
+        fps.append(gm.fp_0603(ref, val, px, py, 0, gm.U("sym", ref), n1, n2,
+                              led=led))
+        place(ref, "F", px, py, 1.5, 0.9)
+
+    # Debug and programming, on the BACK so their through-hole leads come out
+    # in the strip rather than under the switch plate.
+    fps.append(gm.fp_btn6mm("SW18", "RESET", 11.20, 13.85, 0,
+                            gm.U("sym", "SW18"), "RUN", "GND", side="B"))
+    place("SW18", "B", 11.20, 13.85, 4.4, 3.5)
+    fps.append(gm.fp_btn6mm("SW19", "BOOTSEL", 21.20, 13.85, 0,
+                            gm.U("sym", "SW19"), "BOOTSEL", "GND", side="B"))
+    place("SW19", "B", 21.20, 13.85, 4.4, 3.5)
+    fps.append(gm.fp_swd_header("J3", 30.50, 12.20, 0, gm.U("sym", "J3"),
+                                "SWCLK", "GND", "SWDIO", side="B"))
+    place("J3", "B", 30.50, 12.20, 2.2, 4.6)
+    fps.append(gm.fp_0603("R9", "330", 36.00, 13.85, 0, gm.U("sym", "R9"),
+                          "BOOTSEL", "QSPI_SS", side="B"))
+    place("R9", "B", 36.00, 13.85, 1.5, 0.9)
+
+    # RM2 stood on end at the EAST end: rot=270 sends its antenna edge
+    # (local -X) to board -Y, so the 18.5mm RF keepout falls off the north
+    # edge and costs no board area. The reference text goes to the module
+    # centre because the default ref_at is out in the keepout, off-board;
+    # the "RF KEEPOUT" marking is dropped for the same reason.
+    fps.append(gm.fp_rm2("U6", 68.00, 8.75, gm.U("sym", "U6"), rot=270,
+                         ref_at=(0, 0), val_at=(0, 0), keepout_text=False))
+    place("U6", "F", 68.00, 8.75, 8.55, 7.55, rot=270)
+    return fps
