@@ -1,5 +1,9 @@
 # SMK Macropad — Production Readiness
 
+*Refreshed 2026-08-14. Everything under "Verified this pass" was measured against
+the current board; everything under "Carried forward" is from earlier passes and
+has **not** been re-checked.*
+
 > ## ⚠️ Do not run "Update Footprints from Library" on this board
 >
 > **Tools → Update Footprints from Library breaks SW18 and SW19.** Both 6 mm THT
@@ -24,89 +28,150 @@
 > at y = 123.45 (not 127.95). Recovery is `git checkout` of the .kicad_pcb
 > followed by **File → Revert** in KiCad — Undo does not reliably back it out.
 
-**Verdict: NOT ready to order. One hard blocker remains, and it needs ~1.7 mm of copper in KiCad.**
+---
 
-> **Stale as of 2026-08-14.** Both blockers below are resolved: `VREG_VIN` is on
-> `+3V3` and fully routed (DRC reports 0 unconnected), and DRC has been re-run
-> against the current board. The RF keepout has also been corrected to the RM2
-> datasheet. Outstanding items are now the 32 accepted DRC warnings — see the
-> commit history.
+## Verdict
 
-Everything else is either already fixed, a known consigned-parts decision, or optional polish.
+**No hard blockers remain.** Both blockers in the previous revision of this
+document were already fixed, and the RF section — the last open design question —
+has been corrected against the RM2 datasheet.
+
+What stands between here and an order is process, not design: export gerbers and
+check them, and decide how the four unassemblable BOM lines are handled.
 
 ---
 
-## 1. BLOCKER — RP2040 core-regulator input, and a correction to my own earlier fix
+## Verified this pass (2026-08-14)
 
-This is the same bug I've been chasing for three passes, and I got the fix **wrong** the first time. Full story, because it matters:
+### DRC — 0 errors, 0 unconnected
 
-- **Original defect:** `VREG_VIN` (U1 pin 44, the input to RP2040's internal 1.1 V core LDO) was on its own isolated net with nothing but decoupling cap C10. No supply. The chip cannot boot.
-- **My pass-2 "fix":** I tied it to **VSYS**. **That was wrong and would have destroyed the chip.** Raspberry Pi's RP2040 documentation specifies VREG_VIN as *"Power input for the internal core voltage regulator, nominal voltage 1.8 V to 3.3 V"* (absolute max 3.6 V). VSYS on this board runs **3.0–4.7 V** (4.2 V from the battery, or 5 V VBUS less the D17 Schottky drop). I'd have put up to 4.7 V onto a 3.6 V-max pin.
-- **Corrected now:** VREG_VIN is on **+3V3** (the AP2112K output), matching the Pico reference design. Verified — U1.44 and C10.1 now sit on the +3V3 net alongside IOVDD and USB_VDD.
-- **Also corrected:** the fix had **never reached the PCB at all**. The board file still had a `VREG_VIN` net right up until this pass. I've renamed it to `+3V3` there too.
+| Category | Count | Status |
+|---|---|---|
+| `courtyards_overlap` | 16 | **accepted** — hot-swap socket courtyard covers the whole 14 mm key envelope with the diode inside it, both on B.Cu. Physically fine; no pads collide |
+| `silk_over_copper` | 8 | **accepted** — SW18/SW19 footprint silk rectangle over its own THT pads. A library cosmetic issue, moot if those switches become SMD |
+| `lib_footprint_mismatch` | 6 | **accepted, do not "fix"** — see the warning above |
+| `silk_edge_clearance` | 2 | **accepted** — USB-C connector silk at the board edge, inherent to an edge-mounted part |
+| **Total** | **32** | all warnings, **no errors** |
 
-### What you still have to do
+Schematic parity: 116 issues, none of them defects — 85 field mismatches (BOM
+metadata on symbols only), 24 net conflicts, 4 extra footprints (H1–H4, PCB-only
+by design), 3 footprint/symbol mismatches.
 
-Renaming the PCB net made U1.44 and C10 *members* of +3V3, but their copper is still a **physically isolated island** — I deliberately added no copper, since I can't run DRC here and didn't want to risk a short.
+The 24 net conflicts break down as 16 unused RP2040 GPIO pads, 5 RM2 GND pads the
+symbol does not expose individually, 2 USB-C sideband pins and U3's NC pin. All
+are "pad has no net, and the schematic agrees" — nothing electrical.
 
-- Island sits at roughly **x 237.6–243.6, y 135.6–137.8 on F.Cu** (the 7 short traces between U1 pin 44 and C10).
-- Nearest existing +3V3 copper is **1.66 mm away, at (236.10, 136.60) on F.Cu**.
-- Open the board in KiCad — you'll now see a ratsnest airwire showing exactly this gap — and route it. It's a short hop on the same layer.
+### RF section — corrected, and the reason the title block warning existed
 
-Then **refill zones (`B`) and re-run DRC.**
+The `antenna_keepout` rule area was **18.5 × 14.5 mm**; the RM2 datasheet
+(Figure 6) specifies **35.5 × 18.5 mm**. The 14.5 figure is the *module's* width,
+not the keepout's. It was also positioned to start at the module body edge, so it
+protected empty board east of the RM2 while the antenna itself sat over solid
+ground pour.
 
-## 2. BLOCKER — DRC has not been run against the current board
+Measured before the fix: copper covered **100 % of the antenna strip on F.Cu,
+B.Cu and In2.Cu**. Datasheet §2.6: *"The area around the antenna must be clear of
+grounding to prevent shielding and de-tuning of the antenna."*
 
-`DRC.rpt` on disk is dated **27 Jul**; the PCB was last modified **1 Aug**, and I've changed a net since. That report's 143 "missing connection" entries reflect an old, half-routed state and are not meaningful now — but neither is its silence on current problems. Re-run it after the fix above. This is a gate item, not a finding.
+Now 35.5 × 18.5 mm on all four copper layers, positioned just clear of pins 1 and
+21 so the module still grounds normally. **Antenna strip measured copper-free on
+every layer.** The rule area also now disallows tracks and pads, not just vias and
+pour, which is what the datasheet requires.
 
-## 3. Assembly — 19 placements JLCPCB cannot do (already known, decision needed)
+Consequential layout changes: C2 relocated to (240.10, 172.90) rotated 90°, and
+BAT+ rerouted via B.Cu — the F.Cu corridor between U2 and the keepout is blocked
+by a GND track at y = 168.8 and a PROG track at y = 166.516, leaving a 0.15 mm
+slot. B.Cu and both inner layers were empty there.
 
-From the sourcing pass: **16 hot-swap sockets**, **U6 (RM2 module)**, **SW18/SW19** (6 mm THT tactiles), and **J3** (THT SWD header) can't go through economy SMT assembly. Consign or hand-solder. The one worth changing is SW18/SW19 → SMD footprint (`TS-1088-AR02016`, C720477, JLC Basic) if you want fewer hand-soldered parts; the sockets and RM2 are unavoidable either way.
+### Key matrix nets are now labelled
 
-The fab gate still reports "3 components missing MPN" (SW18, SW19, U6) — that's expected and not a real blocker, since those are exactly the consigned parts.
+The 16 diode↔switch nets were auto-named in the schematic but `N_R{r}C{c}` on the
+PCB. Sixteen global labels were added, taking net conflicts from 56 to 24.
+**Update PCB from Schematic is now safe for the matrix** — previously it would
+have rewired all 16 keys.
 
-## 4. Verified good — no action
+### Board geometry
 
-- **Key matrix wiring is correct.** I checked all 16 keys pad-by-pad: every `Dn.2 ↔ SWn.1` pairing, plus every ROW and COL assignment, is **identical between schematic and PCB**. A miswired matrix would have passed DRC and produced a dead keyboard, so this was worth confirming explicitly.
-- **All nets routed** (60/60), zones filled (GND 78%/76% on F.Cu/B.Cu), DFM tier "standard" — 0.15 mm min track, 0.3 mm min drill, 0.15 mm annular ring, all comfortably inside JLCPCB capability.
-- SPICE: 9 pass / 1 warn (the warn was a bug in the tool's testbench, not your board).
-
-## 5. Should fix before ordering — not strictly blocking
-
-| Item | Detail |
+| | |
 |---|---|
-| **SW17 0.38 mm from board edge** | JLC may flag it during assembly review. Presumably intentional so the slide actuator clears the case — just be ready to confirm it. |
-| **Untented via-in-pad on D17.1** | Solder can wick down the via and starve the joint on a power-path Schottky. Tent it, or move the via off-pad. |
-| **U1 ground/thermal pad has 3 vias** | Analyzer wants ~12. Low-power board so thermally fine, but more vias improve ground integrity under the QFN. |
-| **16 courtyard overlaps (diode vs socket)** | Expected for a hot-swap keyboard — the socket's courtyard covers the whole 14 mm key envelope and the diode sits inside it, both on B.Cu. Physically fine, but your DRC will never be clean until you shrink the socket courtyard or set that rule's severity to ignore. Worth a quick visual check that no *pads* actually collide. |
-| **Matrix nets unnamed in schematic** | The 16 diode↔switch nets are auto-named `__unnamed_N` in the schematic but `N_R0C0`-style in the PCB. They're correctly paired today (verified above), but if you ever run **Update PCB from Schematic**, KiCad will treat them as different nets and rewire. Add matching labels in the schematic to make this safe. |
-
-## 6. Worth considering — stackup and EMC
-
-The board declares a **4-layer** stackup, but:
-
-- **In2.Cu is completely empty** — zero copper.
-- **In1.Cu carries only 39 tracks** (vs 502 on F.Cu, 204 on B.Cu).
-- The **GND pours are on the outer layers** (F.Cu and B.Cu), not on an inner plane.
-
-This is what's driving the bulk of the 91 EMC findings — no solid reference plane, so clock and SPI nets have broken return paths, and the analyzer sees adjacent signal layers throughout. Two sensible directions:
-
-- **Better EMC:** move GND to a solid inner plane (In1 or In2) and push signals outward. Meaningful re-layout, but fixes most findings at once.
-- **Cheaper:** In1 only carries 39 tracks — if those can be rerouted onto F/B, you could order this as a **2-layer** board and drop the cost substantially.
-
-Neither is a blocker for a hobby/personal build. It matters if you ever intend to sell this or need CE/FCC marking.
-
-## 7. Not assessed
-
-- **Gerbers** — not exported yet, so no gerber/drill verification was possible. Export and re-check before ordering.
-- **Datasheet-level pin verification** — 0 datasheets on disk, so IC pin claims in earlier reviews are consistency-checked against the netlist, not verified against manufacturer PDFs. The exceptions are RP2040 and RM2, which I checked directly against Raspberry Pi's published documents.
-- **Thermal** — analyzer returned no findings (low-power board, nothing to model).
+| Footprints / nets / pads | 89 / 61 / 343 |
+| Tracks / vias | 792 / 68 |
+| Copper layers | 4 — F.Cu 545 tracks, B.Cu 207, In1.Cu 40, In2.Cu 0 |
+| GND pours | F.Cu, B.Cu, In2.Cu (all filled) |
+| Total track length | 2402 mm |
+| Board size | 119.1 × 89.4 mm |
+| Min track / drill / annular | 0.15 / 0.30 / 0.15 mm — comfortably inside JLCPCB capability |
+| Via geometry | 0.6 / 0.3 mm, uniform across all 68 |
 
 ---
 
-## Short version
+## Before you order
 
-1. Route the 1.7 mm +3V3 connection to U1 pin 44 — **the board will not boot without it.**
-2. Refill zones, re-run DRC, export gerbers.
-3. Decide on SW18/SW19 (SMD swap vs hand-solder); accept consigned sockets + RM2.
-4. Optional: tent the D17 via, add U1 ground vias, label the matrix nets, revisit the stackup.
+1. **Export gerbers and drill files, and check them.** Never done — no gerber
+   verification has been performed at any point.
+2. **Update the title block.** It still reads *"VERIFY RF section before fab"*.
+   That verification is now done; the text will otherwise outlive its purpose.
+3. **Decide the four consigned BOM lines** (below).
+4. Re-run DRC after any further edits. Expect 32 warnings, 0 errors.
+
+---
+
+## Assembly — carried forward from the sourcing pass
+
+29 of 33 BOM lines are sourced, 22 of them JLC Basic parts with no feeder fee.
+**19 placements JLCPCB cannot do**: 16 hot-swap sockets, U6 (RM2 module),
+SW18/SW19 (6 mm THT tactiles) and J3 (THT SWD header). Consign or hand-solder.
+
+The one worth changing is **SW18/SW19 → SMD** (`TS-1088-AR02016`, C720477, JLC
+Basic) if you want fewer hand-soldered parts — and it would also retire 8 of the
+32 DRC warnings and the back-mounted-footprint hazard described at the top of this
+document. The sockets and the RM2 are unavoidable either way.
+
+The fab gate's "3 components missing MPN" (SW18, SW19, U6) is expected — those are
+exactly the consigned parts.
+
+---
+
+## Optional improvements — none blocking
+
+| Item | Note |
+|---|---|
+| **SW17 0.38 mm from board edge** | Presumably intentional so the slide actuator clears the case. Be ready to confirm it during assembly review |
+| **Untented via-in-pad on D17.1** | Solder can wick down the via and starve the joint on a power-path Schottky. Explicitly deferred as not worth the cost |
+| **U1 thermal pad has 3 vias** | Analyzer wants ~12. Thermally fine on a board this low-power; more vias would improve ground integrity under the QFN |
+| **16 courtyard overlaps** | DRC will never be clean until the socket courtyard is shrunk or the rule severity set to ignore |
+
+---
+
+## Stackup and EMC — carried forward, partly superseded
+
+An earlier pass reported In2.Cu as completely empty and the GND pours as
+outer-layer only. **That is no longer true**: In2.Cu now carries a filled GND
+pour, added in commit `9c5f0e3`. The EMC findings from that pass (91) predate
+both that change and the RF keepout correction, so they should be regenerated
+before being acted on.
+
+What still holds: In1.Cu carries only 40 tracks. If those could move to F/B, the
+board could be ordered as **2-layer** and cost substantially less. Not a blocker
+for a personal build; it matters if you intend to sell this or need CE/FCC
+marking.
+
+---
+
+## Not assessed
+
+- **Gerbers** — never exported, so no gerber or drill verification exists.
+- **Datasheet-level pin verification** — only the RM2 has been checked against
+  the manufacturer document (this pass, for the antenna keepout). RP2040 was
+  checked in an earlier pass. Other ICs are consistency-checked against the
+  netlist, not against manufacturer PDFs.
+- **Thermal** — analyzer returned no findings; low-power board, nothing to model.
+- **EMC** — see above; the existing findings are stale.
+
+## Carried forward, not re-verified this pass
+
+- Key matrix wiring checked pad-by-pad (every `Dn.2 ↔ SWn.1`, every ROW/COL
+  assignment) and found identical between schematic and PCB.
+- SPICE: 9 pass / 1 warn, where the warn was a testbench bug rather than a board
+  defect.
+- The sourcing figures above.
