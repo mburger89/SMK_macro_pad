@@ -8,7 +8,7 @@
 	)
 	(paper "A3")
 	(title_block
-		(title "SMK Macro Pad -- 4x4, RP2040 + RM2 wireless (VERIFY RF section before fab)")
+		(title "SMK Macro Pad -- 4x4, RP2040 + Raspberry Pi RM2 wireless")
 		(rev "A")
 	)
 	(layers
