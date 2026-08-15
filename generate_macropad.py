@@ -652,10 +652,12 @@ def fp_crystal_smd(ref, val, x, y, rot, path_uuid, n1, n2, side="F"):
 # Pinout/dimensions transcribed unchanged from the sister project's
 # RM2_PADS (itself from the official Raspberry Pi RM2 datasheet, Release 7,
 # Table 2 "The function of each pin" and Figure 6 "PCB footprint"). Module
-# body 14.5 x 16.5mm; RF keepout 18.5mm beyond one 14.5mm edge. No separate
-# rot param -- local +X points away from the antenna/blank edge (into the
-# board interior); place with the keepout side (local -X) toward a real
-# board edge.
+# body 14.5 x 16.5mm; RF keepout 18.5mm beyond one 14.5mm edge. Local -X is
+# the antenna/blank edge; place with that side toward a real board edge so
+# the keepout falls off the board. `rot` turns the whole module: KiCad maps
+# local (lx, ly) to board (x + lx*cosR + ly*sinR, y - lx*sinR + ly*cosR), so
+# R=270 sends local -X to board -Y (off the north edge) and R=90 sends it to
+# board +Y (off the south edge).
 RM2_PADS = [
     (1, -4.5, -7.25, None), (2, -3.0, -7.25, None), (3, -1.5, -7.25, "RM2_SCLK"),
     (4, 0.0, -7.25, None), (5, 1.5, -7.25, "RM2_DATA"), (6, 3.0, -7.25, "RM2_DOUT"),
@@ -668,21 +670,26 @@ RM2_PADS = [
 RM2_GND_PINS = {1, 4, 7, 11, 15, 21}
 assert len(RM2_PADS) == 21
 
-def fp_rm2(ref, x, y, path_uuid):
-    s = fp_header("kbd:RM2_RADIO_MODULE_2", ref, "RMC20452T", x, y, 0,
-                  ref_at=(-13.0, -7.0), path_uuid=path_uuid, val_at=(-13.0, 7.5))
+def fp_rm2(ref, x, y, path_uuid, rot=0, ref_at=(-13.0, -7.0),
+           val_at=(-13.0, 7.5), keepout_text=True):
+    s = fp_header("kbd:RM2_RADIO_MODULE_2", ref, "RMC20452T", x, y, rot,
+                  ref_at=ref_at, path_uuid=path_uuid, val_at=val_at)
     b = []
     for pin, px, py, default in RM2_PADS:
         n = "GND" if pin in RM2_GND_PINS else default
         b.append(pad(pin, "smd", "rect", px, py, 1.0, 1.0,
-                     '"F.Cu" "F.Paste" "F.Mask"', n))
+                     '"F.Cu" "F.Paste" "F.Mask"', n, rot=rot))
     b.append(fprect(-8.25, -7.25, 8.25, 7.25, "F.Fab"))
     b.append(fprect(-8.55, -7.55, 8.55, 7.55, "F.CrtYd", 0.05))
     b.append(fpline(-8.25, -7.25, -6.5, -7.25, "F.SilkS"))
     b.append(fpline(-8.25, 7.25, -6.5, 7.25, "F.SilkS"))
     b.append(fpline(-8.25, -7.25, -8.25, -5.5, "F.SilkS"))
     b.append(fpline(-8.25, 7.25, -8.25, 5.5, "F.SilkS"))
-    b.append(f'''    (fp_text user "RF KEEPOUT" (at -8.4 0 90) (layer "F.SilkS") (uuid "{U('rm2txt',ref)}")
+    # Marks the on-board half of the RF keepout. Pass keepout_text=False when
+    # the module hangs off a board edge and the keepout is entirely off-board
+    # -- there is nothing to mark, and the text would land past Edge.Cuts.
+    if keepout_text:
+        b.append(f'''    (fp_text user "RF KEEPOUT" (at -8.4 0 {(90 + rot) % 360:g}) (layer "F.SilkS") (uuid "{U('rm2txt',ref)}")
       (effects (font (size 1.0 1.0) (thickness 0.15))))''')
     return s + "\n".join(b) + "\n  )\n"
 

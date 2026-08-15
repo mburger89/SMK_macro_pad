@@ -142,6 +142,32 @@ def test_swd_header_back_swaps_layers_only():
     assert "F." not in b, "front layer leaked into a back-side footprint"
 
 
+# ---------------------------------------------------------- fp_rm2 rotation
+def test_rm2_default_unchanged():
+    gm._ctr[0] = 0
+    a = gm.fp_rm2("U6", 27.25, 88.5, None)
+    gm._ctr[0] = 0
+    b = gm.fp_rm2("U6", 27.25, 88.5, None, rot=0)
+    assert a == b, "explicit rot=0 differs from the default"
+    assert "RF KEEPOUT" in a, "default must still print the keepout marking"
+    assert "(at 27.25 88.5)" in a, "default must not emit a rotation"
+
+def test_rm2_rotated_270():
+    gm._ctr[0] = 0
+    s = gm.fp_rm2("U6", 68.0, 8.75, None, rot=270, ref_at=(0, 0),
+                  val_at=(0, 0), keepout_text=False)
+    assert "(at 68 8.75 270)" in s, s[:400]
+    # every pad must carry the footprint rotation
+    assert '(pad "3" smd rect (at -1.5 -7.25 270)' in s, "pad 3 missing rotation"
+    assert '(pad "14" smd rect (at 8.25 4.5 270)' in s, "pad 14 missing rotation"
+    assert "RF KEEPOUT" not in s, "keepout marking should be suppressed"
+
+def test_rm2_keepout_text_follows_rotation():
+    gm._ctr[0] = 0
+    s = gm.fp_rm2("U6", 10.0, 10.0, None, rot=180)
+    assert '(at -8.4 0 270)' in s, "keepout text angle did not follow rot"
+
+
 TESTS = [
     ("parens: balanced", test_parens_balanced),
     ("parens: quote aware", test_parens_quote_aware),
@@ -157,6 +183,9 @@ TESTS = [
     ("side: sot23 back mirrors", test_sot23_back_mirrors),
     ("side: crystal back mirrors", test_crystal_back_mirrors),
     ("side: swd header back swaps layers", test_swd_header_back_swaps_layers_only),
+    ("rm2: default unchanged", test_rm2_default_unchanged),
+    ("rm2: rotated 270", test_rm2_rotated_270),
+    ("rm2: keepout text angle", test_rm2_keepout_text_follows_rotation),
 ]
 
 if __name__ == "__main__":
