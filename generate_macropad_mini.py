@@ -461,4 +461,121 @@ def build_pcb():
     fps.append(gm.fp_rm2("U6", 68.00, 8.75, gm.U("sym", "U6"), rot=270,
                          ref_at=(0, 0), val_at=(0, 0), keepout_text=False))
     place("U6", "F", 68.00, 8.75, 8.55, 7.55, rot=270)
+
+    # ---------------------------------------------- BACK BANDS -------
+    # Everything below is on B.Cu, inside the switch courtyards. That is
+    # deliberate and it is what makes the board this small; see the module
+    # docstring. check_back_clearance() proves each part clears the real
+    # pads and holes.
+    P = 1.5   # 0603 courtyard half-width
+    b1a, b1b = band_rows("B1")
+    b2a, b2b = band_rows("B2")
+    b3a, _b3b = band_rows("B3")
+
+    def put_0603(ref, val, n1, n2, px, py, led=False):
+        fps.append(gm.fp_0603(ref, val, px, py, 0, gm.U("sym", ref), n1, n2,
+                              led=led, side="B"))
+        place(ref, "B", px, py, 1.5, 0.9, band=True)
+
+    # ---- B1: RP2040 core ----
+    # QFN-56 sides: 1-14 west, 15-28 south, 29-42 east, 43-56 north. QSPI and
+    # USB leave north (row A, toward the USB-C), crystal and SWD leave south
+    # (row B), the matrix leaves west, the RM2 nets leave east.
+    u1x, u1y = 62.00, sum(BANDS["B1"]) / 2
+    rp_net = {n: netname for (n, _label, netname) in gm.RP2040_PINOUT}
+    rp_net[57] = "GND"
+    fps.append(gm.fp_rp2040("U1", u1x, u1y, gm.U("sym", "U1"), rp_net, side="B"))
+    place("U1", "B", u1x, u1y, 4.2, 4.2, band=True)
+
+    xa = pack_row([("U5", 1.8), ("C22", P), ("C7", P), ("C14", P), ("C15", P),
+                   ("C16", P), ("C17", P), ("C18", P), ("C19", P)],
+                  b1a, 57.60, -1)
+    xb = pack_row([("Y1", 1.9), ("C20", P), ("C21", P), ("C10", P), ("C11", P),
+                   ("C12", P), ("C13", P), ("R8", P), ("C9", P)],
+                  b1b, 57.60, -1)
+    xa.update(pack_row([("FB1", P)], b1a, 66.40, +1))
+    xb.update(pack_row([("C6", P)], b1b, 66.40, +1))
+
+    fps.append(gm.fp_flash8("U5", xa["U5"], b1a, 0, gm.U("sym", "U5"),
+                            {1: "QSPI_SS", 2: "QSPI_SD1", 3: "QSPI_SD2",
+                             4: "GND", 5: "QSPI_SD0", 6: "QSPI_SCLK",
+                             7: "QSPI_SD3", 8: "+3V3"}, side="B"))
+    place("U5", "B", xa["U5"], b1a, 1.8, 1.3, band=True)
+    fps.append(gm.fp_crystal_smd("Y1", "12MHz", xb["Y1"], b1b, 0,
+                                 gm.U("sym", "Y1"), "XIN", "XOUT", side="B"))
+    place("Y1", "B", xb["Y1"], b1b, 1.9, 1.55, band=True)
+
+    for ref, val, n1, n2 in [
+            ("C22", "100n", "+3V3", "GND"),
+            ("C7",  "10u",  "+3V3", "GND"),
+            ("C14", "100n", "+3V3", "GND"), ("C15", "100n", "+3V3", "GND"),
+            ("C16", "100n", "+3V3", "GND"), ("C17", "100n", "+3V3", "GND"),
+            ("C18", "100n", "+3V3", "GND"), ("C19", "100n", "+3V3", "GND"),
+            ("FB1", "ferrite", "+3V3", "ADC_AVDD")]:
+        put_0603(ref, val, n1, n2, xa[ref], b1a)
+    for ref, val, n1, n2 in [
+            ("C20", "18p",  "XIN", "GND"), ("C21", "18p", "XOUT", "GND"),
+            ("C10", "1u",   "VREG_VIN", "GND"),
+            ("C11", "1u",   "DVDD", "GND"),
+            ("C12", "100n", "DVDD", "GND"), ("C13", "100n", "DVDD", "GND"),
+            ("R8",  "1k",   "RUN", "+3V3"), ("C9", "100n", "RUN", "GND"),
+            ("C6",  "100n", "ADC_AVDD", "GND")]:
+        put_0603(ref, val, n1, n2, xb[ref], b1b)
+
+    # ---- B2: power path, VBUS -> D17 -> VSYS <- Q1 <- BAT+, VSYS -> U3 ----
+    xa = pack_row([("C4", P), ("C3", P), ("U3", 1.7), ("Q1", 1.7), ("D17", 2.5)],
+                  b2a, 75.50, -1)
+    xb = pack_row([("C5", P), ("R7", P), ("R6", P), ("R5", P)], b2b, 75.50, -1)
+
+    fps.append(gm.fp_diode("D17", xa["D17"], b2a, 0, "VSYS", "VBUS",
+                           gm.U("sym", "D17"), val="B5819W"))
+    place("D17", "B", xa["D17"], b2a, 2.5, 1.15, band=True)
+    fps.append(gm.fp_sot23("Q1", "DMG3415U", xa["Q1"], b2a, 0, gm.U("sym", "Q1"),
+                           {1: "VBUS", 2: "BAT+", 3: "VSYS"}, side="B"))
+    place("Q1", "B", xa["Q1"], b2a, 1.7, 1.8, band=True)
+    fps.append(gm.fp_sot23_5("U3", "AP2112K-3.3", xa["U3"], b2a, 0,
+                             gm.U("sym", "U3"),
+                             {1: "VSYS", 2: "GND", 3: "EN_LDO", 4: None,
+                              5: "+3V3"}, side="B"))
+    place("U3", "B", xa["U3"], b2a, 1.7, 2.0, band=True)
+    put_0603("C3", "1u", "VSYS", "GND", xa["C3"], b2a)
+    put_0603("C4", "10u", "+3V3", "GND", xa["C4"], b2a)
+    for ref, val, n1, n2 in [("R5", "100k", "EN_LDO", "GND"),
+                             ("R6", "1M", "BAT+", "VBAT_SENSE"),
+                             ("R7", "1M", "VBAT_SENSE", "GND"),
+                             ("C5", "100n", "VBAT_SENSE", "GND")]:
+        put_0603(ref, val, n1, n2, xb[ref], b2b)
+
+    # ---- B3: charger and battery, below the cell so the JST is reachable ----
+    fps.append(gm.fp_jst_sh("J2", 12.00, 74.95, 0, gm.U("sym", "J2"),
+                            "BAT+", "GND"))
+    place("J2", "B", 12.00, 74.95, 2.9, 3.28, band=True)
+
+    xa = pack_row([("C1", P), ("U2", 1.7), ("R3", P), ("C2", P), ("R4", P)],
+                  b3a, 17.00, +1)
+    fps.append(gm.fp_sot23_5("U2", "MCP73831", xa["U2"], b3a, 0,
+                             gm.U("sym", "U2"),
+                             {1: "STAT", 2: "GND", 3: "BAT+", 4: "VBUS",
+                              5: "PROG"}, side="B"))
+    place("U2", "B", xa["U2"], b3a, 1.7, 2.0, band=True)
+    for ref, val, n1, n2 in [("C1", "4.7u", "VBUS", "GND"),
+                             ("R3", "6.8k", "PROG", "GND"),
+                             ("C2", "4.7u", "BAT+", "GND"),
+                             ("R4", "1k", "VBUS", "LED_A")]:
+        put_0603(ref, val, n1, n2, xa[ref], b3a)
+
+    # ---------------------------------------------- mounting holes ---
+    # Two in B1, two in B3, at the extreme west and east of each: a
+    # 69.5 x 38.1mm rectangle. The spec put two of them in the north strip,
+    # but that strip's west and east ends are taken by the slide switch, the
+    # USB-C and the RM2, and its middle is a poor place for a screw. Below
+    # row 3 there is only 1mm of board, so a true four-corner pattern is not
+    # available at this size -- the spec already flags that as the cost of
+    # the shrink. band=True because these sit inside the switch courtyards
+    # like everything else in a band.
+    for hi, (hx, hy) in enumerate([(3.50, 36.85), (73.00, 36.85),
+                                   (3.50, 74.95), (73.00, 74.95)], start=1):
+        fps.append(gm.fp_hole(f"H{hi}", hx, hy))
+        place(f"H{hi}", "B", hx, hy, 2.4, 2.4, band=True)
+
     return fps
