@@ -1953,6 +1953,31 @@ def check_overlaps():
     return unexpected, expected
 
 # ============================================================ main =========
+def check_parens(text, label):
+    """Assert a KiCad s-expression file balances.
+
+    QUOTE-AWARE ON PURPOSE. The board title contains parentheses, so a
+    counter that does not skip quoted strings mis-slices the file and
+    reports phantom imbalance. The sister project lost real time to
+    exactly this; see smk_kbd_rp2040/ROUTING_TODO.md.
+    """
+    depth = 0
+    instr = False
+    mind = 99
+    for ch in text:
+        if ch == '"':
+            instr = not instr
+        elif not instr:
+            if ch == '(':
+                depth += 1
+            elif ch == ')':
+                depth -= 1
+                mind = min(mind, depth)
+    assert depth == 0 and mind >= 0, (
+        f"{label}: unbalanced s-expression (end={depth}, min={mind})")
+    return f"{label}: paren depth end={depth} (must be 0), min={mind}"
+
+
 def guard_existing_board():
     """Refuse to clobber a board that has been routed or hand-edited.
 
@@ -1999,19 +2024,7 @@ def main():
             f.write(content)
         print(f"wrote {name}  ({len(content)//1024} kB)")
     for name in (f"{PROJ}.kicad_sch", f"{PROJ}.kicad_pcb"):
-        t = open(os.path.join(PRJDIR, name)).read()
-        depth = 0; instr = False; mind = 99
-        for ch in t:
-            if ch == '"':
-                instr = not instr
-            elif not instr:
-                if ch == '(':
-                    depth += 1
-                elif ch == ')':
-                    depth -= 1
-                    mind = min(mind, depth)
-        print(f"{name}: paren depth end={depth} (must be 0), min={mind}")
-        assert depth == 0 and mind >= 0
+        print(check_parens(open(os.path.join(PRJDIR, name)).read(), name))
     unexpected, expected = check_overlaps()
     print("overlap scan: {} expected (each key's diode under its own switch), "
           "{} unexpected".format(len(expected), len(unexpected)))
