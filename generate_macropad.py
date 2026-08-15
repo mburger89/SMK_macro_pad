@@ -292,6 +292,40 @@ def check_blocks(blocks):
         raise AssertionError("floorplan violations:\n  " + "\n  ".join(errs))
     return "floorplan: {} blocks, no overlaps, every component contained".format(len(blocks))
 
+# ---- back-side placement helpers ------------------------------------------
+# Flipping a part to the back is NOT just a layer relabel. The .kicad_pcb
+# frame is top-view, and a part on the back presents its mirror image when
+# seen from the top -- so local X must be negated and pad angles inverted,
+# exactly as KiCad's own flip does. Verified against the real board: SW1 at
+# (154.4, 134.1) on B.Cu has pad 1 at local (-8.275, 4.7), and a routed
+# track lands on (146.125, 138.8) -- the literal sum, with no mirroring
+# applied by KiCad. KiCad reads the file as written, so the mirroring has to
+# be in what we write.
+#
+# NOTE the library footprints in kbd.pretty stay front-side. A back-placed
+# instance therefore differs from its library entry, and KiCad's "Update
+# Footprints from Library" would silently un-flip it. See README.
+def _sx(side, x):
+    """Negate a local X coordinate for a back-side placement."""
+    return -x if side == "B" else x
+
+def _sr(side, r):
+    """Mirroring about the Y axis negates angles: R(theta') = R(-theta)."""
+    return (-r) % 360 if side == "B" else r
+
+def _sl(side, layer):
+    """F.SilkS -> B.SilkS etc. Non-sided layers (Dwgs.User) pass through."""
+    return ("B." + layer[2:]) if side == "B" and layer.startswith("F.") else layer
+
+def _slayers(side, layers):
+    """'"F.Cu" "F.Paste" "F.Mask"' -> the B.Cu equivalent."""
+    return layers.replace("F.", "B.") if side == "B" else layers
+
+def _smodel(side):
+    """3D model kwargs that push the part through the board and flip it,
+    matching what fp_gateron already does for its back-mounted socket."""
+    return {"rotate": (0, 180, 0), "offset": (0, 0, -1.6)} if side == "B" else {}
+
 # ---- Gateron KS-33 hot-swap socket footprint (pads on back copper) --------
 def fp_gateron(ref, x, y, n_pad1, n_pad2, path_uuid):
     s = fp_header("kbd:SW_Gateron_KS33_HS", ref, "KS-2P02B01-02", x, y, 0,
@@ -369,60 +403,73 @@ def fp_usbc(ref, x, y, rot, path_uuid, padnet):
     return s + "\n".join(b) + "\n  )\n"
 
 # ---- small generic packages ------------------------------------------------
-def fp_sot23_5(ref, val, x, y, rot, path_uuid, pinnet, npins=5):
+def fp_sot23_5(ref, val, x, y, rot, path_uuid, pinnet, npins=5, side="F"):
     s = fp_header(f"kbd:SOT-23-{npins}", ref, val, x, y, rot,
+                  layer="B.Cu" if side == "B" else "F.Cu",
                   ref_at=(0, -2.7), path_uuid=path_uuid, val_at=(0, 2.7))
+    lay = _slayers(side, '"F.Cu" "F.Paste" "F.Mask"')
     b = []
     bot = [(1, -0.95), (2, 0.0), (3, 0.95)]
     top = [(4, 0.95), (5, -0.95)] if npins == 5 else [(4, 0.95), (5, 0.0), (6, -0.95)]
     for n, px in bot:
-        b.append(pad(n, "smd", "rect", px, 1.3, 0.6, 1.2,
-                     '"F.Cu" "F.Paste" "F.Mask"', pinnet.get(n), rot=rot))
+        b.append(pad(n, "smd", "rect", _sx(side, px), 1.3, 0.6, 1.2,
+                     lay, pinnet.get(n), rot=_sr(side, rot)))
     for n, px in top:
-        b.append(pad(n, "smd", "rect", px, -1.3, 0.6, 1.2,
-                     '"F.Cu" "F.Paste" "F.Mask"', pinnet.get(n), rot=rot))
-    b.append(fprect(-1.45, -0.85, 1.45, 0.85, "F.Fab"))
-    b.append(fpline(-1.45, 1.0, -1.45, 0.85, "F.SilkS"))
-    b.append(fpline(-1.7, 1.75, -1.45, 1.75, "F.SilkS"))
-    b.append(fprect(-1.7, -2.0, 1.7, 2.0, "F.CrtYd", 0.05))
-    b.append(model(f"{KICAD3D}/Package_TO_SOT_SMD.3dshapes/SOT-23-{npins}.step"))
+        b.append(pad(n, "smd", "rect", _sx(side, px), -1.3, 0.6, 1.2,
+                     lay, pinnet.get(n), rot=_sr(side, rot)))
+    b.append(fprect(-1.45, -0.85, 1.45, 0.85, _sl(side, "F.Fab")))
+    b.append(fpline(_sx(side, -1.45), 1.0, _sx(side, -1.45), 0.85,
+                    _sl(side, "F.SilkS")))
+    b.append(fpline(_sx(side, -1.7), 1.75, _sx(side, -1.45), 1.75,
+                    _sl(side, "F.SilkS")))
+    b.append(fprect(-1.7, -2.0, 1.7, 2.0, _sl(side, "F.CrtYd"), 0.05))
+    b.append(model(f"{KICAD3D}/Package_TO_SOT_SMD.3dshapes/SOT-23-{npins}.step",
+                   **_smodel(side)))
     return s + "\n".join(b) + "\n  )\n"
 
-def fp_sot23(ref, val, x, y, rot, path_uuid, pinnet):
+def fp_sot23(ref, val, x, y, rot, path_uuid, pinnet, side="F"):
     s = fp_header("kbd:SOT-23", ref, val, x, y, rot,
+                  layer="B.Cu" if side == "B" else "F.Cu",
                   ref_at=(0, -2.7), path_uuid=path_uuid, val_at=(0, 2.7))
+    lay = _slayers(side, '"F.Cu" "F.Paste" "F.Mask"')
     b = []
-    b.append(pad(1, "smd", "rect", -0.95, 1.1, 0.9, 1.0,
-                 '"F.Cu" "F.Paste" "F.Mask"', pinnet.get(1), rot=rot))
-    b.append(pad(2, "smd", "rect", 0.95, 1.1, 0.9, 1.0,
-                 '"F.Cu" "F.Paste" "F.Mask"', pinnet.get(2), rot=rot))
+    b.append(pad(1, "smd", "rect", _sx(side, -0.95), 1.1, 0.9, 1.0,
+                 lay, pinnet.get(1), rot=_sr(side, rot)))
+    b.append(pad(2, "smd", "rect", _sx(side, 0.95), 1.1, 0.9, 1.0,
+                 lay, pinnet.get(2), rot=_sr(side, rot)))
     b.append(pad(3, "smd", "rect", 0.0, -1.1, 0.9, 1.0,
-                 '"F.Cu" "F.Paste" "F.Mask"', pinnet.get(3), rot=rot))
-    b.append(fprect(-1.45, -0.65, 1.45, 0.65, "F.Fab"))
-    b.append(fprect(-1.7, -1.8, 1.7, 1.8, "F.CrtYd", 0.05))
-    b.append(model(f"{KICAD3D}/Package_TO_SOT_SMD.3dshapes/SOT-23.step"))
+                 lay, pinnet.get(3), rot=_sr(side, rot)))
+    b.append(fprect(-1.45, -0.65, 1.45, 0.65, _sl(side, "F.Fab")))
+    b.append(fprect(-1.7, -1.8, 1.7, 1.8, _sl(side, "F.CrtYd"), 0.05))
+    b.append(model(f"{KICAD3D}/Package_TO_SOT_SMD.3dshapes/SOT-23.step",
+                   **_smodel(side)))
     return s + "\n".join(b) + "\n  )\n"
 
-def fp_0603(ref, val, x, y, rot, path_uuid, n1, n2, led=False):
+def fp_0603(ref, val, x, y, rot, path_uuid, n1, n2, led=False, side="F"):
     s = fp_header("kbd:LED_0603" if led else "kbd:RC_0603", ref, val, x, y, rot,
+                  layer="B.Cu" if side == "B" else "F.Cu",
                   ref_at=(0, -1.5), path_uuid=path_uuid, val_at=(0, 1.5))
+    lay = _slayers(side, '"F.Cu" "F.Paste" "F.Mask"')
     b = []
-    b.append(pad(1, "smd", "roundrect", -0.775, 0, 0.9, 1.0,
-                 '"F.Cu" "F.Paste" "F.Mask"', n1, rot=rot,
+    b.append(pad(1, "smd", "roundrect", _sx(side, -0.775), 0, 0.9, 1.0,
+                 lay, n1, rot=_sr(side, rot),
                  extra=" (roundrect_rratio 0.25)"))
-    b.append(pad(2, "smd", "roundrect", 0.775, 0, 0.9, 1.0,
-                 '"F.Cu" "F.Paste" "F.Mask"', n2, rot=rot,
+    b.append(pad(2, "smd", "roundrect", _sx(side, 0.775), 0, 0.9, 1.0,
+                 lay, n2, rot=_sr(side, rot),
                  extra=" (roundrect_rratio 0.25)"))
-    b.append(fprect(-0.8, -0.4, 0.8, 0.4, "F.Fab"))
+    b.append(fprect(-0.8, -0.4, 0.8, 0.4, _sl(side, "F.Fab")))
     if led:
-        b.append(fpline(-1.6, -0.75, -1.6, 0.75, "F.SilkS"))
-    b.append(fpline(-1.48, -0.75, 1.48, -0.75, "F.SilkS"))
-    b.append(fpline(-1.48, 0.75, 1.48, 0.75, "F.SilkS"))
-    b.append(fprect(-1.5, -0.9, 1.5, 0.9, "F.CrtYd", 0.05))
+        b.append(fpline(_sx(side, -1.6), -0.75, _sx(side, -1.6), 0.75,
+                        _sl(side, "F.SilkS")))
+    b.append(fpline(-1.48, -0.75, 1.48, -0.75, _sl(side, "F.SilkS")))
+    b.append(fpline(-1.48, 0.75, 1.48, 0.75, _sl(side, "F.SilkS")))
+    b.append(fprect(-1.5, -0.9, 1.5, 0.9, _sl(side, "F.CrtYd"), 0.05))
     if led:
-        b.append(model(f"{KICAD3D}/LED_SMD.3dshapes/LED_0603_1608Metric.step"))
+        b.append(model(f"{KICAD3D}/LED_SMD.3dshapes/LED_0603_1608Metric.step",
+                       **_smodel(side)))
     else:
-        b.append(model(f"{KICAD3D}/Resistor_SMD.3dshapes/R_0603_1608Metric.step"))
+        b.append(model(f"{KICAD3D}/Resistor_SMD.3dshapes/R_0603_1608Metric.step",
+                       **_smodel(side)))
     return s + "\n".join(b) + "\n  )\n"
 
 def fp_jst_sh(ref, x, y, rot, path_uuid, n1, n2):
@@ -488,22 +535,24 @@ def fp_btn6mm(ref, val, x, y, rot, path_uuid, n1, n2, side="F"):
     b.append(model(f"{KICAD3D}/Button_Switch_THT.3dshapes/SW_PUSH_6mm.step"))
     return s + "\n".join(b) + "\n  )\n"
 
-def fp_swd_header(ref, x, y, rot, path_uuid, n_swclk, n_gnd, n_swdio):
+def fp_swd_header(ref, x, y, rot, path_uuid, n_swclk, n_gnd, n_swdio, side="F"):
     s = fp_header("kbd:SWD_HEADER_1x03", ref, "SWD_DEBUG", x, y, rot,
+                  layer="B.Cu" if side == "B" else "F.Cu",
                   attr="through_hole", ref_at=(0, -3.5), path_uuid=path_uuid,
                   val_at=(0, 3.5))
     b = []
     pins = [(1, 2.54, n_swclk), (2, 0, n_gnd), (3, -2.54, n_swdio)]
     for num, py, n in pins:
         shape = "rect" if num == 1 else "circle"
-        b.append(f'    (pad "{num}" thru_hole {shape} (at 0 {py:g} {rot:g}) (size 1.7 1.7) (drill 1.0) '
+        b.append(f'    (pad "{num}" thru_hole {shape} (at 0 {py:g} {_sr(side, rot):g}) (size 1.7 1.7) (drill 1.0) '
                  f'(layers "*.Cu" "*.Mask") {net(n)} (uuid "{NU("swd",ref,num)}"))')
-    b.append(fpline(-1.5, -3.81, 1.5, -3.81, "F.SilkS"))
-    b.append(fpline(-1.5, 3.81, 1.5, 3.81, "F.SilkS"))
-    b.append(fpline(-1.5, -3.81, -1.5, 3.81, "F.SilkS"))
-    b.append(fpline(1.5, -3.81, 1.5, 3.81, "F.SilkS"))
-    b.append(fprect(-1.3, -3.6, 1.3, 3.6, "F.Fab"))
-    b.append(fprect(-2.2, -4.6, 2.2, 4.6, "F.CrtYd", 0.05))
+    sk = _sl(side, "F.SilkS")
+    b.append(fpline(-1.5, -3.81, 1.5, -3.81, sk))
+    b.append(fpline(-1.5, 3.81, 1.5, 3.81, sk))
+    b.append(fpline(-1.5, -3.81, -1.5, 3.81, sk))
+    b.append(fpline(1.5, -3.81, 1.5, 3.81, sk))
+    b.append(fprect(-1.3, -3.6, 1.3, 3.6, _sl(side, "F.Fab")))
+    b.append(fprect(-2.2, -4.6, 2.2, 4.6, _sl(side, "F.CrtYd"), 0.05))
     return s + "\n".join(b) + "\n  )\n"
 
 def fp_hole(ref, x, y):
@@ -516,76 +565,87 @@ def fp_hole(ref, x, y):
     return s + "\n".join(b) + "\n  )\n"
 
 # ---- RP2040 (QFN-56, 7x7mm, 0.4mm pitch) -----------------------------------
-def fp_rp2040(ref, x, y, path_uuid, pinnet):
+def fp_rp2040(ref, x, y, path_uuid, pinnet, side="F"):
     s = fp_header("kbd:RP2040_QFN56", ref, "RP2040", x, y, 0,
+                  layer="B.Cu" if side == "B" else "F.Cu",
                   ref_at=(0, -4.5), path_uuid=path_uuid, val_at=(0, 4.8))
+    lay = _slayers(side, '"F.Cu" "F.Paste" "F.Mask"')
     b = []
     half_body = 3.5
     pad_len, pad_w = 0.6, 0.20
     pitch = 0.4
     n_side = 14
     offs = [(-((n_side - 1) / 2) + i) * pitch for i in range(n_side)]
+    edge = half_body + pad_len / 2 - 0.15
     pin = 1
     for oy in offs:
-        b.append(pad(pin, "smd", "rect", -(half_body + pad_len / 2 - 0.15), oy, pad_len, pad_w,
-                     '"F.Cu" "F.Paste" "F.Mask"', pinnet.get(pin)))
+        b.append(pad(pin, "smd", "rect", _sx(side, -edge), oy, pad_len, pad_w,
+                     lay, pinnet.get(pin)))
         pin += 1
     for ox in offs:
-        b.append(pad(pin, "smd", "rect", ox, half_body + pad_len / 2 - 0.15, pad_w, pad_len,
-                     '"F.Cu" "F.Paste" "F.Mask"', pinnet.get(pin)))
+        b.append(pad(pin, "smd", "rect", _sx(side, ox), edge, pad_w, pad_len,
+                     lay, pinnet.get(pin)))
         pin += 1
     for oy in reversed(offs):
-        b.append(pad(pin, "smd", "rect", half_body + pad_len / 2 - 0.15, oy, pad_len, pad_w,
-                     '"F.Cu" "F.Paste" "F.Mask"', pinnet.get(pin)))
+        b.append(pad(pin, "smd", "rect", _sx(side, edge), oy, pad_len, pad_w,
+                     lay, pinnet.get(pin)))
         pin += 1
     for ox in reversed(offs):
-        b.append(pad(pin, "smd", "rect", ox, -(half_body + pad_len / 2 - 0.15), pad_w, pad_len,
-                     '"F.Cu" "F.Paste" "F.Mask"', pinnet.get(pin)))
+        b.append(pad(pin, "smd", "rect", _sx(side, ox), -edge, pad_w, pad_len,
+                     lay, pinnet.get(pin)))
         pin += 1
     b.append(pad(57, "smd", "rect", 0, 0, 5.0, 5.0,
-                 '"F.Cu" "F.Paste" "F.Mask"', pinnet.get(57), extra=" (zone_connect 2)"))
-    b.append(fprect(-3.5, -3.5, 3.5, 3.5, "F.Fab"))
-    b.append(fprect(-4.2, -4.2, 4.2, 4.2, "F.CrtYd", 0.05))
-    b.append(fpline(-3.9, -3.9, -3.2, -3.9, "F.SilkS"))
-    b.append(fpline(-3.9, -3.9, -3.9, -3.2, "F.SilkS"))
+                 lay, pinnet.get(57), extra=" (zone_connect 2)"))
+    b.append(fprect(-3.5, -3.5, 3.5, 3.5, _sl(side, "F.Fab")))
+    b.append(fprect(-4.2, -4.2, 4.2, 4.2, _sl(side, "F.CrtYd"), 0.05))
+    b.append(fpline(_sx(side, -3.9), -3.9, _sx(side, -3.2), -3.9,
+                    _sl(side, "F.SilkS")))
+    b.append(fpline(_sx(side, -3.9), -3.9, _sx(side, -3.9), -3.2,
+                    _sl(side, "F.SilkS")))
     b.append(model(f"{KICAD3D}/Package_DFN_QFN.3dshapes/"
-                    "QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm.step"))
+                    "QFN-56-1EP_7x7mm_P0.4mm_EP3.2x3.2mm.step", **_smodel(side)))
     return s + "\n".join(b) + "\n  )\n"
 
 # ---- External QSPI NOR flash, small 8-pad USON-8 package -------------------
-def fp_flash8(ref, x, y, rot, path_uuid, pinnet):
+def fp_flash8(ref, x, y, rot, path_uuid, pinnet, side="F"):
     s = fp_header("kbd:FLASH_USON8", ref, "W25Q16JVUXIQ", x, y, rot,
+                  layer="B.Cu" if side == "B" else "F.Cu",
                   ref_at=(0, -2.2), path_uuid=path_uuid, val_at=(0, 2.2))
+    lay = _slayers(side, '"F.Cu" "F.Paste" "F.Mask"')
     b = []
     ys = [-0.75, -0.25, 0.25, 0.75]
     pad_len, pad_w = 0.45, 0.25
     pad_x = 1.275
     for i, py in enumerate(ys, start=1):
-        b.append(pad(i, "smd", "rect", -pad_x, py, pad_len, pad_w,
-                     '"F.Cu" "F.Paste" "F.Mask"', pinnet.get(i), rot=rot))
+        b.append(pad(i, "smd", "rect", _sx(side, -pad_x), py, pad_len, pad_w,
+                     lay, pinnet.get(i), rot=_sr(side, rot)))
     for i, py in enumerate(reversed(ys), start=5):
-        b.append(pad(i, "smd", "rect", pad_x, py, pad_len, pad_w,
-                     '"F.Cu" "F.Paste" "F.Mask"', pinnet.get(i), rot=rot))
-    b.append(fprect(-1.5, -1.0, 1.5, 1.0, "F.Fab"))
-    b.append(fpline(-1.8, -1.15, -1.0, -1.15, "F.SilkS"))
-    b.append(fprect(-1.8, -1.3, 1.8, 1.3, "F.CrtYd", 0.05))
+        b.append(pad(i, "smd", "rect", _sx(side, pad_x), py, pad_len, pad_w,
+                     lay, pinnet.get(i), rot=_sr(side, rot)))
+    b.append(fprect(-1.5, -1.0, 1.5, 1.0, _sl(side, "F.Fab")))
+    b.append(fpline(_sx(side, -1.8), -1.15, _sx(side, -1.0), -1.15,
+                    _sl(side, "F.SilkS")))
+    b.append(fprect(-1.8, -1.3, 1.8, 1.3, _sl(side, "F.CrtYd"), 0.05))
     b.append(model(f"{KICAD3D}/Package_SON.3dshapes/"
-                    "Winbond_USON-8-1EP_3x2mm_P0.5mm_EP0.2x1.6mm.step"))
+                    "Winbond_USON-8-1EP_3x2mm_P0.5mm_EP0.2x1.6mm.step",
+                   **_smodel(side)))
     return s + "\n".join(b) + "\n  )\n"
 
 # ---- 2-pin crystal, small SMD (3.2x2.5mm) ----------------------------------
-def fp_crystal_smd(ref, val, x, y, rot, path_uuid, n1, n2):
+def fp_crystal_smd(ref, val, x, y, rot, path_uuid, n1, n2, side="F"):
     s = fp_header("kbd:XTAL_3225", ref, val, x, y, rot,
+                  layer="B.Cu" if side == "B" else "F.Cu",
                   ref_at=(0, -2.0), path_uuid=path_uuid, val_at=(0, 2.0))
+    lay = _slayers(side, '"F.Cu" "F.Paste" "F.Mask"')
     b = []
-    b.append(pad(1, "smd", "rect", -1.3, 0, 1.0, 1.4,
-                 '"F.Cu" "F.Paste" "F.Mask"', n1, rot=rot))
-    b.append(pad(2, "smd", "rect", 1.3, 0, 1.0, 1.4,
-                 '"F.Cu" "F.Paste" "F.Mask"', n2, rot=rot))
-    b.append(fprect(-1.6, -1.25, 1.6, 1.25, "F.Fab"))
-    b.append(fprect(-1.9, -1.55, 1.9, 1.55, "F.CrtYd", 0.05))
+    b.append(pad(1, "smd", "rect", _sx(side, -1.3), 0, 1.0, 1.4,
+                 lay, n1, rot=_sr(side, rot)))
+    b.append(pad(2, "smd", "rect", _sx(side, 1.3), 0, 1.0, 1.4,
+                 lay, n2, rot=_sr(side, rot)))
+    b.append(fprect(-1.6, -1.25, 1.6, 1.25, _sl(side, "F.Fab")))
+    b.append(fprect(-1.9, -1.55, 1.9, 1.55, _sl(side, "F.CrtYd"), 0.05))
     b.append(model(f"{KICAD3D}/Crystal.3dshapes/"
-                    "Crystal_SMD_3225-4Pin_3.2x2.5mm.step"))
+                    "Crystal_SMD_3225-4Pin_3.2x2.5mm.step", **_smodel(side)))
     return s + "\n".join(b) + "\n  )\n"
 
 # ---- Raspberry Pi RM2 (Radio Module 2) -- 21-pad castellated, 1.5mm pitch -

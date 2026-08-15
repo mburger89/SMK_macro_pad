@@ -42,11 +42,83 @@ def test_parens_negative_depth_raises():
     raise AssertionError("expected AssertionError for negative depth")
 
 
+# ---------------------------------------------------------- side="B" flip
+def test_side_helpers():
+    assert gm._sx("F", -0.775) == -0.775
+    assert gm._sx("B", -0.775) == 0.775
+    assert gm._sr("F", 90) == 90
+    assert gm._sr("B", 90) == 270
+    assert gm._sr("B", 0) == 0
+    assert gm._sr("B", 180) == 180
+    assert gm._sl("F", "F.SilkS") == "F.SilkS"
+    assert gm._sl("B", "F.SilkS") == "B.SilkS"
+    assert gm._sl("B", "Dwgs.User") == "Dwgs.User"
+    assert gm._slayers("B", '"F.Cu" "F.Paste" "F.Mask"') == '"B.Cu" "B.Paste" "B.Mask"'
+
+def test_0603_front_unchanged():
+    # The F-side default must be byte-identical to a call without `side`.
+    gm._ctr[0] = 0
+    a = gm.fp_0603("R1", "5.1k", 10.0, 20.0, 0, None, "CC1", "GND")
+    gm._ctr[0] = 0
+    b = gm.fp_0603("R1", "5.1k", 10.0, 20.0, 0, None, "CC1", "GND", side="F")
+    assert a == b, "explicit side='F' differs from the default"
+
+def test_0603_back_flips_layers_and_x():
+    gm._ctr[0] = 0
+    s = gm.fp_0603("C99", "100n", 10.0, 20.0, 0, None, "GND", "+3V3", side="B")
+    assert '(layer "B.Cu")' in s, "footprint not on B.Cu"
+    assert '"B.Cu" "B.Paste" "B.Mask"' in s, "pads not on back copper"
+    assert "F.Cu" not in s and "F.Paste" not in s, "front layers leaked through"
+    assert '(layer "B.CrtYd")' in s and '(layer "B.SilkS")' in s
+    # pad 1 sits at local -0.775 on the front, so +0.775 on the back
+    assert '(pad "1" smd roundrect (at 0.775 0)' in s, s[:900]
+    assert '(pad "2" smd roundrect (at -0.775 0)' in s, s[:900]
+
+def test_flash8_back_mirrors_pin1_marker():
+    # USON-8 is asymmetric: pins 1-4 are on local -X. On the back they must
+    # move to +X, and the pin-1 silk tick with them.
+    gm._ctr[0] = 0
+    s = gm.fp_flash8("U5", 10.0, 20.0, 0, None, {})
+    gm._ctr[0] = 0
+    b = gm.fp_flash8("U5", 10.0, 20.0, 0, None, {}, side="B")
+    assert '(pad "1" smd rect (at -1.275 -0.75)' in s, "front pad 1 moved"
+    assert '(pad "1" smd rect (at 1.275 -0.75)' in b, "back pad 1 not mirrored"
+    assert '(start 1.8 -1.15) (end 1 -1.15)' in b, "pin-1 silk tick not mirrored"
+
+def test_rp2040_back_mirrors_pin1_and_sides():
+    gm._ctr[0] = 0
+    b = gm.fp_rp2040("U1", 10.0, 20.0, None, {}, side="B")
+    # pin 1 is the first west pad at local x = -(3.5 + 0.3 - 0.15) = -3.65
+    assert '(pad "1" smd rect (at 3.65 -2.6)' in b, "pin 1 not mirrored to +X"
+    assert '(start 3.9 -3.9) (end 3.2 -3.9)' in b, "pin-1 silk L not mirrored"
+    assert "F.Cu" not in b and "F.SilkS" not in b and "F.CrtYd" not in b
+
+def test_sot23_5_back_mirrors():
+    gm._ctr[0] = 0
+    b = gm.fp_sot23_5("U3", "AP2112K-3.3", 10.0, 20.0, 0, None, {}, side="B")
+    assert '(pad "1" smd rect (at 0.95 1.3)' in b, "pin 1 not mirrored"
+    assert '(pad "3" smd rect (at -0.95 1.3)' in b, "pin 3 not mirrored"
+    assert "F.Cu" not in b
+
+def test_back_model_is_flipped():
+    gm._ctr[0] = 0
+    b = gm.fp_0603("C99", "100n", 10.0, 20.0, 0, None, "GND", "+3V3", side="B")
+    assert "(rotate (xyz 0 180 0))" in b, "3D model not flipped for the back"
+    assert "(offset (xyz 0 0 -1.6))" in b, "3D model not offset through the board"
+
+
 TESTS = [
     ("parens: balanced", test_parens_balanced),
     ("parens: quote aware", test_parens_quote_aware),
     ("parens: unbalanced raises", test_parens_unbalanced_raises),
     ("parens: negative depth raises", test_parens_negative_depth_raises),
+    ("side: helpers", test_side_helpers),
+    ("side: 0603 front unchanged", test_0603_front_unchanged),
+    ("side: 0603 back flips", test_0603_back_flips_layers_and_x),
+    ("side: flash8 back mirrors", test_flash8_back_mirrors_pin1_marker),
+    ("side: rp2040 back mirrors", test_rp2040_back_mirrors_pin1_and_sides),
+    ("side: sot23-5 back mirrors", test_sot23_5_back_mirrors),
+    ("side: back model flipped", test_back_model_is_flipped),
 ]
 
 if __name__ == "__main__":
