@@ -3063,7 +3063,7 @@
 
   (gr_rect (start 0.0 0.0) (end 76.5 90.65) (stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") (uuid "f4482665-31d2-5e24-a97b-85b4c3fa4a0c"))
   (gr_text "SMK MACRO PAD 4x4 MINI -- RP2040 + RM2  rev A" (at 2.5 77.6) (layer "B.SilkS") (uuid "3e2daa2a-bb82-5281-b142-7036fda8a38f")
-    (effects (font (size 1.5 1.5) (thickness 0.25)) (justify left mirror)))
+    (effects (font (size 1.5 1.5) (thickness 0.25)) (justify right mirror)))
   (gr_rect (start 0 0) (end 76.5 17.5) (stroke (width 0.15) (type dash)) (fill none) (layer "Cmts.User") (uuid "1147efcd-fcd5-5a8c-b4db-6cc482faf1be"))
   (gr_text "NORTH -- RM2, USB-C, debug, indicators" (at 1.5 2.5) (layer "Cmts.User") (uuid "146eedc6-4f76-5647-8e68-66ccbeccf1cc")
     (effects (font (size 2 2) (thickness 0.3)) (justify left)))

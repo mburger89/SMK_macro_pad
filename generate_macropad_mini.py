@@ -700,11 +700,13 @@ def build_pcb():
             f'(stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") '
             f'(uuid "{gm.NU("edge")}"))')
     # B.SilkS, in band B3's empty second row -- the only clear silkscreen on
-    # the board. Back silk has to be mirrored or it reads backwards.
+    # the board. Back silk has to be mirrored or it reads backwards, and it
+    # needs `right` justification: on mirrored text `left` runs the string in
+    # -X, which walked it straight off the west edge of the board.
     title = (f'  (gr_text "SMK MACRO PAD 4x4 MINI -- RP2040 + RM2  rev A" '
              f'(at 2.5 77.6) (layer "B.SilkS") (uuid "{gm.NU("gt")}")\n'
              f'    (effects (font (size 1.5 1.5) (thickness 0.25)) '
-             f'(justify left mirror)))')
+             f'(justify right mirror)))')
     # NO antenna keepout zone. U6 is rotated so its RF keepout points off the
     # north edge; only 0.5mm of board falls inside it. The base board spends
     # 18.5 x 14.5mm on a keepout zone -- this variant spends none, which is a
