@@ -332,7 +332,7 @@ Re-check the live page before ordering — JLCPCB revises these periodically.
 ## Mini variant
 
 `generate_macropad_mini.py` builds `smk_macropad_mini/`: the same circuit on
-a 76.5 x 90.65mm board (down from 120 x 100mm, 42% less area) by shrinking
+a 76.5 × 90.65mm board (down from 120 × 100mm, 42% less area) by shrinking
 the outline to the switch field and moving the electronics to the back,
 into the clear bands between the key rows. Design notes:
 `docs/superpowers/specs/2026-08-15-macropad-mini-variant-design.md`.
@@ -343,7 +343,7 @@ footprint builder reaches both boards.
 Its own DRC run (2026-08-15, `--refill-zones` so the GND pours are actually
 filled before clearance is judged — a fresh board declares its zones without
 filled-polygon data, and skipping this flag judges clearance against empty
-pours) found 155 violations, 143 unconnected pads, and 60 schematic-parity
+pours) found 156 violations, 143 unconnected pads, and 60 schematic-parity
 notes. As with the main board, none of that is a real defect:
 
 | Count | Type | Assessment |
@@ -351,10 +351,10 @@ notes. As with the main board, none of that is a real defect:
 | 143 | `unconnected_items` | expected — the board is unrouted |
 | 39 | `courtyards_overlap` | expected — every one pairs a switch with a back-side part deliberately placed inside its courtyard; that's the whole reason this board is smaller. `check_back_clearance()` proves real clearance against the socket's actual pads/holes, not courtyards, and passes |
 | 39 | `lib_footprint_mismatch` | benign, same generator artifact as the main board — back-side/rotated instances vs. each library copy's default orientation |
-| 34 | `silk_overlap` / 31 `silk_over_copper` | cosmetic — ref-des text density on a much smaller board |
+| 35 | `silk_overlap` / 32 `silk_over_copper` | real remaining work, not noise — see below |
 | 6 | `starved_thermal` | minor — GND zone spoke count, resolves on routing/refill |
 | 4 | `npth_inside_courtyard` | expected — mounting holes sit inside the switches/parts around them, same footprint as the main board's H1–H4 |
-| 2 | `silk_edge_clearance` | cosmetic |
+| 1 | `silk_edge_clearance` | `SW17`'s reference field overhangs the west edge (the slide switch hugs that edge) — accepted as-is |
 
 **Zero copper violations** — no `clearance`, `copper_edge_clearance`,
 `hole_clearance`, or `hole_near_hole` entries. The 60 schematic-parity notes
@@ -364,12 +364,32 @@ directly against a same-day parity run on `smk_macropad/`, which reports the
 identical categories at different counts. Nothing here is new to this
 variant.
 
+This board's silkscreen needs a cleanup pass before fab, plainly — 35 silk
+overlaps and 32 silk-over-copper hits on a much smaller board is real
+remaining work, not an acceptable steady state, even though none of it
+touches copper. One of the fixes along the way traded a clipped board title
+for two more of these: the title used to run off the west edge
+(`silk_edge_clearance`), and moving it fully onto the board so it's readable
+cost one more `silk_over_copper` and one more `silk_overlap` where it now
+sits among band B3's parts — 155 violations before that fix, 156 after.
+Worth it for a title that's actually visible, but the count went up, not
+down.
+
 Renders of both sides (`kicad-cli pcb render`) confirm the placement by eye:
 the switch field fills the board with only a thin margin, U6 (the RM2) sits
 top right with its blank antenna edge against the north edge, USB-C (J1) is
 on the north edge at the left, and the back shows three horizontal bands of
 parts threaded between the socket holes with the RP2040 (U1) in the top
 band.
+
+- RM2 antenna placement: **VERIFY** — the antenna now shares the north edge
+  with USB-C (J1), roughly 62mm away on the same edge. The design spec
+  calls this "the least favourable neighbour" the antenna could have,
+  chosen deliberately to save 8mm of board height rather than for any RF
+  benefit. Not physically prototyped; treat as pre-production until a real
+  board is measured, same caveat as the main board's antenna-keepout entry
+  above, but sharper here since the trade was made knowingly against RF
+  rather than incidentally.
 
 **Do not run "Update Footprints from Library" on the mini board.** Most of
 its parts are placed on B.Cu by mirroring a front-side library footprint,
