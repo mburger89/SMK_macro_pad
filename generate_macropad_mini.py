@@ -374,6 +374,114 @@ def place_box(ref, side, xlo, xhi, ylo, yhi, band=None):
           (xhi - xlo) / 2, (yhi - ylo) / 2, band=band)
 
 
+# ============================================================ board file ===
+# Copied verbatim from generate_macropad.py's build_pcb() wrapper -- the
+# layers list, the stackup and pcbplotparams are a property of the fab
+# order class, not of this layout, and both boards share it. Two lines
+# differ: the title text (mini's own dimensions/description) and the
+# absence of the antenna keepout zone, which is assembled in build_pcb()
+# below rather than baked into this template.
+_PCB_TEMPLATE = '''(kicad_pcb (version 20240108) (generator "pcbnew") (generator_version "8.0")
+  (general (thickness 1.6) (legacy_teardrops no))
+  (paper "A3")
+  (title_block
+    (title "SMK Macro Pad MINI -- 4x4, RP2040 + RM2 wireless, back-mounted electronics")
+    (rev "A")
+  )
+  (layers
+    (0 "F.Cu" signal)
+    (1 "In1.Cu" signal)
+    (2 "In2.Cu" signal)
+    (31 "B.Cu" signal)
+    (32 "B.Adhes" user "B.Adhesive")
+    (33 "F.Adhes" user "F.Adhesive")
+    (34 "B.Paste" user)
+    (35 "F.Paste" user)
+    (36 "B.SilkS" user "B.Silkscreen")
+    (37 "F.SilkS" user "F.Silkscreen")
+    (38 "B.Mask" user)
+    (39 "F.Mask" user)
+    (40 "Dwgs.User" user "User.Drawings")
+    (41 "Cmts.User" user "User.Comments")
+    (42 "Eco1.User" user "User.Eco1")
+    (43 "Eco2.User" user "User.Eco2")
+    (44 "Edge.Cuts" user)
+    (45 "Margin" user)
+    (46 "B.CrtYd" user "B.Courtyard")
+    (47 "F.CrtYd" user "F.Courtyard")
+    (48 "B.Fab" user)
+    (49 "F.Fab" user)
+  )
+  (setup
+    (stackup
+      (layer "F.Cu" (type "copper") (thickness 0.035))
+      (layer "dielectric 1" (type "prepreg") (thickness 0.2104) (material "FR4")
+        (epsilon_r 4.4) (loss_tangent 0.02))
+      (layer "In1.Cu" (type "copper") (thickness 0.035))
+      (layer "dielectric 2" (type "core") (thickness 1.065) (material "FR4")
+        (epsilon_r 4.4) (loss_tangent 0.02))
+      (layer "In2.Cu" (type "copper") (thickness 0.035))
+      (layer "dielectric 3" (type "prepreg") (thickness 0.2104) (material "FR4")
+        (epsilon_r 4.4) (loss_tangent 0.02))
+      (layer "B.Cu" (type "copper") (thickness 0.035))
+      (layer "F.SilkS" (type "Top Silk Screen"))
+      (layer "F.Paste" (type "Top Solder Paste"))
+      (layer "F.Mask" (type "Top Solder Mask") (thickness 0.01))
+      (layer "B.Mask" (type "Bottom Solder Mask") (thickness 0.01))
+      (layer "B.Paste" (type "Bottom Solder Paste"))
+      (layer "B.SilkS" (type "Bottom Silk Screen"))
+      (copper_finish "None")
+      (dielectric_constraints no)
+    )
+    (pad_to_mask_clearance 0)
+    (allow_soldermask_bridges_in_footprints no)
+    (pcbplotparams
+      (layerselection 0x00010fc_ffffffff)
+      (plot_on_all_layers_selection 0x0000000_00000000)
+      (disableapertmacros no)
+      (usegerberextensions no)
+      (usegerberattributes yes)
+      (usegerberadvancedattributes yes)
+      (creategerberjobfile yes)
+      (dashed_line_dash_ratio 12.000000)
+      (dashed_line_gap_ratio 3.000000)
+      (svgprecision 4)
+      (plotframeref no)
+      (viasonmask no)
+      (mode 1)
+      (useauxorigin no)
+      (hpglpennumber 1)
+      (hpglpenspeed 20)
+      (hpglpendiameter 15.000000)
+      (pdf_front_fp_property_popups yes)
+      (pdf_back_fp_property_popups yes)
+      (dxfpolygonmode yes)
+      (dxfimperialunits yes)
+      (dxfusepcbnewfont yes)
+      (psnegative no)
+      (psa4output no)
+      (plotreference yes)
+      (plotvalue yes)
+      (plotfptext yes)
+      (plotinvisibletext no)
+      (sketchpadsonfab no)
+      (subtractmaskfromsilk no)
+      (outputformat 1)
+      (mirror no)
+      (drillshape 1)
+      (scaleselection 1)
+      (outputdirectory "")
+    )
+  )
+{nets_decl}
+{fps}
+{edge}
+{title}
+{blocks_gfx}
+{zones})
+'''
+
+
 def build_pcb():
     fps = []
     gm.FPBOX.clear()
@@ -578,4 +686,74 @@ def build_pcb():
         fps.append(gm.fp_hole(f"H{hi}", hx, hy))
         place(f"H{hi}", "B", hx, hy, 2.4, 2.4, band=True)
 
-    return fps
+    # ---------------------------------------------- board file -------
+    blocks_gfx = gm.build_blocks([(n, x0, y0, x1, y1)
+                                  for (n, _g, x0, y0, x1, y1) in BLOCKS])
+    print(check_blocks_grouped())
+    print(check_back_clearance(PLACED))
+    print(check_cell_clearance())
+    print(check_on_board(fps))
+
+    nets_decl = "\n".join(f'  (net {i} "{n}")' for i, n in enumerate(gm.NETS))
+    b = BOARD
+    edge = (f'  (gr_rect (start {b["x1"]} {b["y1"]}) (end {b["x2"]} {b["y2"]}) '
+            f'(stroke (width 0.1) (type solid)) (fill none) (layer "Edge.Cuts") '
+            f'(uuid "{gm.NU("edge")}"))')
+    # B.SilkS, in band B3's empty second row -- the only clear silkscreen on
+    # the board. Back silk has to be mirrored or it reads backwards.
+    title = (f'  (gr_text "SMK MACRO PAD 4x4 MINI -- RP2040 + RM2  rev A" '
+             f'(at 2.5 77.6) (layer "B.SilkS") (uuid "{gm.NU("gt")}")\n'
+             f'    (effects (font (size 1.5 1.5) (thickness 0.25)) '
+             f'(justify left mirror)))')
+    # NO antenna keepout zone. U6 is rotated so its RF keepout points off the
+    # north edge; only 0.5mm of board falls inside it. The base board spends
+    # 18.5 x 14.5mm on a keepout zone -- this variant spends none, which is a
+    # meaningful part of how it got smaller.
+    zones = ""
+    for layer in ("F.Cu", "B.Cu"):
+        zones += f'''  (zone (net {gm.NETI["GND"]}) (net_name "GND") (layer "{layer}") (uuid "{gm.NU("zone", layer)}") (hatch edge 0.5)
+    (connect_pads (clearance 0.5))
+    (min_thickness 0.25) (filled_areas_thickness no)
+    (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))
+    (polygon (pts (xy {b["x1"]} {b["y1"]}) (xy {b["x2"]} {b["y1"]}) (xy {b["x2"]} {b["y2"]}) (xy {b["x1"]} {b["y2"]})))
+  )
+'''
+    return _PCB_TEMPLATE.format(
+        nets_decl=nets_decl, fps="".join(fps), edge=edge, title=title,
+        blocks_gfx=blocks_gfx, zones=zones)
+
+
+# ============================================================ main =========
+def main():
+    gm.FPBOX.clear()
+    gm.guard_existing_board()          # reads gm.PRJDIR -- repointed at import
+    print(gm.check_fab_limits())
+    sch = gm.build_schematic()         # identical circuit, reused verbatim
+    pcb = build_pcb()
+    pro = gm.build_pro()
+    dru = gm.build_dru(0.15)
+    for name, content in [(f"{PROJ}.kicad_sch", sch), (f"{PROJ}.kicad_pcb", pcb),
+                          (f"{PROJ}.kicad_pro", pro), (f"{PROJ}.kicad_dru", dru)]:
+        with open(os.path.join(PRJDIR, name), "w") as f:
+            f.write(content)
+        print(f"wrote {name}  ({len(content)//1024} kB)")
+    for name in (f"{PROJ}.kicad_sch", f"{PROJ}.kicad_pcb"):
+        print(gm.check_parens(open(os.path.join(PRJDIR, name)).read(), name))
+    unexpected, expected = gm.check_overlaps()
+    print("overlap scan: {} expected (each key's diode under its own switch, "
+          "plus band electronics inside the socket courtyards), {} unexpected"
+          .format(len(expected), len(unexpected)))
+    if unexpected:
+        print("UNEXPECTED OVERLAPS -- investigate:")
+        for r1, r2, amt in unexpected:
+            print(f"  {r1} <-> {r2}: overlap ~{amt:.2f}mm (courtyard bounding boxes)")
+        raise SystemExit(1)
+    # Writes kbd.pretty / kbd.kicad_sym / the lib tables into PRJDIR, and on
+    # the way through runs check_schematic() -- spec CHECK 6, "every pin
+    # still connected". The schematic is reused verbatim, so it should read
+    # exactly as it does for the main board.
+    gm.export_libs()
+
+
+if __name__ == "__main__":
+    main()

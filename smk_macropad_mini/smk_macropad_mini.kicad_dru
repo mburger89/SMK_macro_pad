@@ -1,0 +1,26 @@
+(version 1)
+
+(rule "JLCPCB min annular ring (round PTH)"
+	(constraint annular_width (min 0.15mm))
+	(condition "A.Type == 'Pad' && A.Pad_Type == 'Through-hole'")
+)
+
+(rule "JLCPCB min silkscreen text height"
+	(layer "F.SilkS")
+	(constraint text_height (min 1.0mm))
+)
+
+(rule "JLCPCB min silkscreen text height (back)"
+	(layer "B.SilkS")
+	(constraint text_height (min 1.0mm))
+)
+
+(rule "JLCPCB min silkscreen text thickness"
+	(layer "F.SilkS")
+	(constraint text_thickness (min 0.15mm))
+)
+
+(rule "JLCPCB min silkscreen text thickness (back)"
+	(layer "B.SilkS")
+	(constraint text_thickness (min 0.15mm))
+)
