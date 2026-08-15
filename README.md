@@ -343,18 +343,25 @@ footprint builder reaches both boards.
 Its own DRC run (2026-08-15, `--refill-zones` so the GND pours are actually
 filled before clearance is judged — a fresh board declares its zones without
 filled-polygon data, and skipping this flag judges clearance against empty
-pours) found 156 violations, 143 unconnected pads, and 60 schematic-parity
+pours) found 134 violations, 143 unconnected pads, and 60 schematic-parity
 notes. As with the main board, none of that is a real defect:
 
 | Count | Type | Assessment |
 |---|---|---|
 | 143 | `unconnected_items` | expected — the board is unrouted |
-| 39 | `courtyards_overlap` | expected — every one pairs a switch with a back-side part deliberately placed inside its courtyard; that's the whole reason this board is smaller. `check_back_clearance()` proves real clearance against the socket's actual pads/holes, not courtyards, and passes |
 | 39 | `lib_footprint_mismatch` | benign, same generator artifact as the main board — back-side/rotated instances vs. each library copy's default orientation |
-| 35 | `silk_overlap` / 32 `silk_over_copper` | real remaining work, not noise — see below |
+| 36 | `courtyards_overlap` | expected — every one pairs a switch with a back-side part deliberately placed inside its courtyard; that's the whole reason this board is smaller. `check_back_clearance()` proves real clearance against the socket's actual pads, holes **and plastic housing** — not courtyards — and passes |
+| 30 | `silk_over_copper` / 22 `silk_overlap` | real remaining work, not noise — see below |
 | 6 | `starved_thermal` | minor — GND zone spoke count, resolves on routing/refill |
-| 4 | `npth_inside_courtyard` | expected — mounting holes sit inside the switches/parts around them, same footprint as the main board's H1–H4 |
 | 1 | `silk_edge_clearance` | `SW17`'s reference field overhangs the west edge (the slide switch hugs that edge) — accepted as-is |
+
+`npth_inside_courtyard` is now **zero**, matching the main board. An earlier
+run reported 4 and dismissed them as "expected — mounting holes sit inside
+the switches/parts around them"; that was wrong twice over. The main board
+reports zero, so there was nothing to match; and the four holes really were
+buried in switch bodies, which made all four unusable — no screw head,
+standoff or boss could be fitted at any of them. They have been moved (see
+`MOUNT_XY` in the generator) and the warning went away with them.
 
 **Zero copper violations** — no `clearance`, `copper_edge_clearance`,
 `hole_clearance`, or `hole_near_hole` entries. The 60 schematic-parity notes
@@ -364,8 +371,8 @@ directly against a same-day parity run on `smk_macropad/`, which reports the
 identical categories at different counts. Nothing here is new to this
 variant.
 
-This board's silkscreen needs a cleanup pass before fab, plainly — 35 silk
-overlaps and 32 silk-over-copper hits on a much smaller board is real
+This board's silkscreen needs a cleanup pass before fab, plainly — 22 silk
+overlaps and 30 silk-over-copper hits on a much smaller board is real
 remaining work, not an acceptable steady state, even though none of it
 touches copper. One of the fixes along the way traded a clipped board title
 for two more of these: the title used to run off the west edge
@@ -373,7 +380,9 @@ for two more of these: the title used to run off the west edge
 cost one more `silk_over_copper` and one more `silk_overlap` where it now
 sits among band B3's parts — 155 violations before that fix, 156 after.
 Worth it for a title that's actually visible, but the count went up, not
-down.
+down. (The 156 later came down to 134 when the bands were re-cut around the
+socket housing and the mounting holes were moved out of the switch bodies —
+that repacking spread band B3's parts out and took 13 silk hits with it.)
 
 Renders of both sides (`kicad-cli pcb render`) confirm the placement by eye:
 the switch field fills the board with only a thin margin, U6 (the RM2) sits
@@ -382,8 +391,24 @@ on the north edge at the left, and the back shows three horizontal bands of
 parts threaded between the socket holes with the RP2040 (U1) in the top
 band.
 
+**Mounting holes: four, but not at the corners.** A fastener is a
+through-board feature — head on the front among the 14 × 14 mm switch
+bodies, nut or standoff on the back among the socket housings and the band
+electronics. Intersecting those two constraints leaves exactly nine
+5.05 × 4.13 mm windows in the key field, at the crossings of the column and
+row gaps. H1–H4 take the four corners of that 3 × 3 grid: a 38.1 × 38.1 mm
+pattern on a 76.5 × 90.65 mm board. **The outer ~19 mm of board on every side
+has no mount and cannot have one** — north of row 0 the strip is full of
+USB-C, RM2 and the slide switch, and south of row 3 only 1.5 mm of board is
+left. Each hole gets Ø4.0 mm of clear surface on both faces, which takes an
+M2 socket-head cap screw (Ø3.8 head) or a Ø4 round standoff but **not an M2
+washer (Ø5.0) or a hex standoff (Ø4.6 across corners)**. Ø4.13 is the hard
+ceiling anywhere on this board. That is a real cost of the shrink, enforced
+by `check_hole_clearance()`.
+
 - RM2 antenna placement: **VERIFY** — the antenna now shares the north edge
-  with USB-C (J1), roughly 62mm away on the same edge. The design spec
+  with USB-C (J1), 51.6mm away on the same edge (U6 at x=68.00, J1 at
+  x=16.60, centre to centre). The design spec
   calls this "the least favourable neighbour" the antenna could have,
   chosen deliberately to save 8mm of board height rather than for any RF
   benefit. Not physically prototyped; treat as pre-production until a real
@@ -403,5 +428,11 @@ the main board already carries, for the same reason.
   `kbd.kicad_sym`, `kbd.pretty/`, library tables).
 - `smk_macropad/3dmodels/` — hand-authored/vendor 3D models copied from the
   sister project (Gateron switch/socket, USB-C, JST-SH, slide switch).
+- `smk_macropad_mini/3dmodels` — a **symlink** to the above, created by
+  `generate_macropad_mini.py`. Five of the mini's footprints reference
+  `${KIPRJMOD}/3dmodels/...` and the 3D viewer is the only independent
+  mechanical check a board like this has. Symlinked rather than copied
+  because 705 kB of the 708 kB is one binary STEP file, and a second copy in
+  git could silently drift from the original.
 - Datasheets for the RP2040/RM2/etc. are not duplicated here — see
   `~/esp/SMK_Keyboard/datasheets/` for the same parts' reference PDFs.

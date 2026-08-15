@@ -27,9 +27,12 @@ WHAT SHRANK, AND HOW
 
 WHAT IS UNVERIFIED
   Everything the base generator lists, plus: the antenna now shares the
-  north edge with the USB-C cable, about 62mm away. That is the least
-  favourable neighbour for a 2.4GHz antenna, and it was chosen deliberately
-  to save 8mm of board height. Treat as pre-production until measured.
+  north edge with the USB-C cable, 51.6mm away centre to centre (U6 at
+  x=68.00, J1 at x=16.60 -- not the "roughly 62mm" this used to claim; the
+  understatement was in the wrong direction for an accepted RF risk). That
+  is the least favourable neighbour for a 2.4GHz antenna, and it was chosen
+  deliberately to save 8mm of board height. Treat as pre-production until
+  measured.
   See docs/superpowers/specs/2026-08-15-macropad-mini-variant-design.md.
 
 CAUTION -- back-side parts. Most electronics here are placed on B.Cu using
