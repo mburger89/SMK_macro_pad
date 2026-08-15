@@ -384,6 +384,102 @@ def check_cell_clearance():
             "underneath".format(round(cx1 - cx0), round(cy1 - cy0), cx0, cy0))
 
 
+# ---- mounting holes -------------------------------------------------------
+# A mounting hole is a THROUGH-board feature. Its screw head lands on the
+# FRONT, where the 14x14mm switch bodies are; its nut or standoff lands on
+# the BACK, where the socket housings and the band electronics are. Both
+# faces have to be clear. That is why the holes are not band parts and do NOT
+# carry band=True: "safe because it is on the back in a socket-free strip" is
+# an argument about back-side parts and says nothing about a fastener.
+#
+# The first four holes were placed as if it did apply, all four landed inside
+# a switch body (by 1.15 x 1.00mm and 2.40 x 1.00mm), and every one of them
+# was unusable -- no screw head, standoff or boss would fit at any of them.
+#
+# FASTENER_CLEAR_R is the radius of clear surface claimed on each face, and
+# it is honestly short of what M2 hardware wants (Ø4.5-5):
+#     fits:     M2 socket-head cap screw (Ø3.8 head), Ø4.0 round standoff
+#     does NOT: M2 washer (Ø5.0), M2 hex standoff or nut (4.6 across corners)
+# Assemble with plain socket-head screws into round standoffs, no washers.
+# 2.0 is not a preference, it is the ceiling minus 0.065 -- see MOUNT_XY.
+FASTENER_CLEAR_R = 2.0
+
+# Where a fastener can go at all.
+#
+#   in X: the front-clear windows are the gaps between switch bodies,
+#         key_x + 7.00 .. next key_x - 7.00, i.e. 5.05mm wide, centred on
+#         key_x + 9.525. The sockets add nothing here -- at these Y there is
+#         no socket at all.
+#   in Y: the front window is likewise key_y + 7.00 .. next key_y - 7.00, but
+#         the BACK window is the band, key_y + 7.92 .. next key_y - 2.60.
+#         Intersecting them leaves key_y + 7.92 .. key_y + 12.05: 4.13mm,
+#         centred on key_y + 9.985.
+#
+# So Ø4.13 is the hard ceiling on a fastener seat anywhere on this board, and
+# FASTENER_CLEAR_R = 2.0 spends all but 0.13mm of it.
+#
+# There are only 3 column gaps and 3 row gaps, so the widest four-hole
+# pattern available is the corners of that 3x3 grid: 38.1 x 38.1mm, centred
+# on a 76.5 x 90.65mm board. FOUR USABLE HOLES EXIST, BUT NOT AT THE CORNERS.
+# The outer ~19mm of board on the north/west/east and ~17mm on the south have
+# no mount and cannot have one: north of row 0 the strip is full of USB-C,
+# RM2 and the slide switch, and south of row 3 there is 1.5mm of board left.
+# That is a real cost of the shrink, not a placement choice.
+MOUNT_XY = [(KX0 + 9.525 + i * 2 * gm.PITCH, KY0 + 9.985 + j * 2 * gm.PITCH)
+            for j in (0, 1) for i in (0, 1)]
+
+
+def check_hole_clearance(placed):
+    """CHECK 6 -- every mounting hole has a usable fastener seat.
+
+    A hole is only a mounting hole if a FASTENER_CLEAR_R circle around it is
+    clear on BOTH faces, so this tests that square against
+
+      * the 16 switch bodies (fp_gateron's F.Fab rect -- the front),
+      * all 96 socket features (through-board and back),
+      * every other placed part's courtyard, whichever side it is on: the
+        fastener passes through the board, so a neighbour's side is
+        irrelevant to whether the fastener fits.
+
+    The matrix switches are covered by their body rect rather than their
+    courtyard, which is 2.7mm wider to the west and reaches into the gap the
+    seats live in. The diodes are checked at their courtyard like anything
+    else.
+    """
+    bodies = [(kx + SWITCH_BODY[0], ky + SWITCH_BODY[1],
+               kx + SWITCH_BODY[2], ky + SWITCH_BODY[3])
+              for kx, ky in (key_xy(r, c) for r in range(4) for c in range(4))]
+    obs = socket_obstacles()
+    r = FASTENER_CLEAR_R
+    holes = sorted(ref for ref in placed if ref.startswith("H"))
+    errs = []
+    for ref in holes:
+        _side, hx, hy, _a, _b = placed[ref]
+        seat = (hx - r, hy - r, hx + r, hy + r)
+        blockers = []
+        for i, b in enumerate(bodies):
+            if _hit(seat, b):
+                blockers.append("switch body SW{}".format(i + 1))
+        for o in obs:
+            if _hit(seat, o):
+                blockers.append("socket feature ({:g},{:g})".format(o[0], o[1]))
+        for oref, (_s, ox, oy, ohx, ohy) in placed.items():
+            if oref == ref or oref in MATRIX_REFS or oref.startswith("H"):
+                continue
+            ohx, ohy = CLEARANCE_HALF.get(oref, (ohx, ohy))
+            if _hit(seat, (ox - ohx, oy - ohy, ox + ohx, oy + ohy)):
+                blockers.append(oref)
+        if blockers:
+            errs.append("{} at ({:g},{:g}) has no Ø{:g}mm fastener seat -- "
+                        "blocked by {}".format(ref, hx, hy, 2 * r,
+                                               ", ".join(sorted(set(blockers)))))
+    if errs:
+        raise AssertionError("mounting-hole violations:\n  " + "\n  ".join(errs))
+    return ("mounting holes: {} holes, each with Ø{:g}mm of clear surface on "
+            "both faces (M2 socket-head screw + round standoff; no washers)"
+            .format(len(holes), 2 * r))
+
+
 def check_blocks_grouped():
     """CHECK 4 -- grouped floorplan containment.
 
@@ -729,7 +825,7 @@ def build_pcb():
     # QFN-56 sides: 1-14 west, 15-28 south, 29-42 east, 43-56 north. QSPI and
     # USB leave north (row A, toward the USB-C), crystal and SWD leave south
     # (row B), the matrix leaves west, the RM2 nets leave east.
-    u1x, u1y = 62.00, sum(BANDS["B1"]) / 2
+    u1x, u1y = 65.50, sum(BANDS["B1"]) / 2
     rp_net = {n: netname for (n, _label, netname) in gm.RP2040_PINOUT}
     rp_net[57] = "GND"
     u1_fp = gm.fp_rp2040("U1", u1x, u1y, gm.U("sym", "U1"), rp_net, side="B")
@@ -749,14 +845,18 @@ def build_pcb():
     CLEARANCE_HALF["U1"] = copper_half(u1_fp)
     place("U1", "B", u1x, u1y, 4.2, 4.2, band=True)
 
+    # Row A shares its Y with the H1/H2 fastener seats (which reach y=36.985),
+    # so it stops west of x=55.60 and starts east of x=24.80, clearing both.
+    # Row B starts at y=37.685 and is north-clear of them, so it packs right up
+    # against U1. FB1/C6 stay adjacent to U1's ADC_AVDD pins on its east side.
     xa = pack_row([("U5", 1.8), ("C22", P), ("C7", P), ("C14", P), ("C15", P),
                    ("C16", P), ("C17", P), ("C18", P), ("C19", P)],
-                  b1a, 57.60, -1)
+                  b1a, 55.60, -1)
     xb = pack_row([("Y1", 1.9), ("C20", P), ("C21", P), ("C10", P), ("C11", P),
                    ("C12", P), ("C13", P), ("R8", P), ("C9", P)],
-                  b1b, 57.60, -1)
-    xa.update(pack_row([("FB1", P)], b1a, 66.40, +1))
-    xb.update(pack_row([("C6", P)], b1b, 66.40, +1))
+                  b1b, 60.90, -1)
+    xa.update(pack_row([("FB1", P)], b1a, 70.10, +1))
+    xb.update(pack_row([("C6", P)], b1b, 70.10, +1))
 
     fps.append(gm.fp_flash8("U5", xa["U5"], b1a, 0, gm.U("sym", "U5"),
                             {1: "QSPI_SS", 2: "QSPI_SD1", 3: "QSPI_SD2",
@@ -813,8 +913,10 @@ def build_pcb():
                             "BAT+", "GND"))
     place("J2", "B", 12.00, 74.95, 2.9, 3.28, band=True)
 
+    # Starts east of H3's fastener seat (which reaches x=22.075) and ends at
+    # x=39.60, well west of H4's.
     xa = pack_row([("C1", P), ("U2", 1.7), ("R3", P), ("C2", P), ("R4", P)],
-                  b3a, 17.00, +1)
+                  b3a, 22.60, +1)
     fps.append(gm.fp_sot23_5("U2", "MCP73831", xa["U2"], b3a, 0,
                              gm.U("sym", "U2"),
                              {1: "STAT", 2: "GND", 3: "BAT+", 4: "VBUS",
@@ -827,18 +929,21 @@ def build_pcb():
         put_0603(ref, val, n1, n2, xa[ref], b3a)
 
     # ---------------------------------------------- mounting holes ---
-    # Two in B1, two in B3, at the extreme west and east of each: a
-    # 69.5 x 38.1mm rectangle. The spec put two of them in the north strip,
-    # but that strip's west and east ends are taken by the slide switch, the
-    # USB-C and the RM2, and its middle is a poor place for a screw. Below
-    # row 3 there is only 1mm of board, so a true four-corner pattern is not
-    # available at this size -- the spec already flags that as the cost of
-    # the shrink. band=True because these sit inside the switch courtyards
-    # like everything else in a band.
-    for hi, (hx, hy) in enumerate([(3.50, 36.85), (73.00, 36.85),
-                                   (3.50, 74.95), (73.00, 74.95)], start=1):
+    # See MOUNT_XY: a 38.1 x 38.1mm pattern on the only four through-board
+    # windows big enough for a fastener. NOT band parts -- no band=True -- so
+    # a hole under a switch body is an unexpected overlap and fails the build.
+    #
+    # Registered at the drill's own extent (Ø2.4, read from the footprint) and
+    # not at fp_hole's Ø4.8 courtyard. That courtyard is a fastener allowance
+    # drawn as a circle, and no circle of that size fits anywhere in this key
+    # field: adjacent socket courtyards leave a 1.45mm gap in X. The real
+    # fastener seat is proved by check_hole_clearance() against bodies and
+    # features instead, which is the same argument the bands rest on, applied
+    # to the front face.
+    hole_half = copper_half(_probe(gm.fp_hole, "REF**", 0, 0))
+    for hi, (hx, hy) in enumerate(MOUNT_XY, start=1):
         fps.append(gm.fp_hole(f"H{hi}", hx, hy))
-        place(f"H{hi}", "B", hx, hy, 2.4, 2.4, band=True)
+        place(f"H{hi}", "F", hx, hy, *hole_half)
 
     # ---------------------------------------------- board file -------
     blocks_gfx = gm.build_blocks([(n, x0, y0, x1, y1)
@@ -847,6 +952,7 @@ def build_pcb():
     print(check_back_clearance(PLACED))
     print(check_cell_clearance())
     print(check_on_board(fps))
+    print(check_hole_clearance(PLACED))
 
     nets_decl = "\n".join(f'  (net {i} "{n}")' for i, n in enumerate(gm.NETS))
     b = BOARD

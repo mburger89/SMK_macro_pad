@@ -396,6 +396,73 @@ def test_on_board_swaps_pad_extents_when_rotated():
         return
     raise AssertionError("the 90/270 extents swap is not being applied")
 
+# ---------------------------------------------------------- mounting holes
+def _hole_placed(xy):
+    return {f"H{i+1}": ("F", x, y, 1.2, 1.2) for i, (x, y) in enumerate(xy)}
+
+def test_mounting_holes_clear_every_switch_body():
+    # THE regression test for four unusable mounting holes. A fastener seat
+    # is FASTENER_CLEAR_R around the hole and it must clear the switch body
+    # (key_x +- 7.0, key_y +- 7.0) on the front -- that is where the screw
+    # head goes. All four holes used to sit inside one.
+    r = mini.FASTENER_CLEAR_R
+    for hx, hy in mini.MOUNT_XY:
+        for row in range(4):
+            for col in range(4):
+                kx, ky = mini.key_xy(row, col)
+                assert not (hx - r < kx + 7.0 and kx - 7.0 < hx + r and
+                            hy - r < ky + 7.0 and ky - 7.0 < hy + r), (
+                    f"hole at ({hx:g},{hy:g}) is inside key ({row},{col})'s body")
+
+def test_hole_clearance_catches_a_hole_under_a_switch():
+    # The pre-fix position of H1. Moving a hole back under a switch body must
+    # fail the build, not be waved through as an "expected" band overlap.
+    try:
+        mini.check_hole_clearance(_hole_placed([(3.50, 36.85)]))
+    except AssertionError as e:
+        assert "H1" in str(e) and "switch body" in str(e), e
+        return
+    raise AssertionError("a mounting hole under a switch body was not caught")
+
+def test_hole_clearance_passes_for_the_real_positions():
+    assert "4 holes" in mini.check_hole_clearance(_hole_placed(mini.MOUNT_XY))
+
+def test_hole_clearance_catches_a_hole_on_a_band_part():
+    # The other half of the constraint: the fastener's nut/standoff lands on
+    # the BACK, among the band electronics.
+    hx, hy = mini.MOUNT_XY[0]
+    placed = _hole_placed([(hx, hy)])
+    placed["C99"] = ("B", hx, hy, 1.5, 0.9)
+    try:
+        mini.check_hole_clearance(placed)
+    except AssertionError as e:
+        assert "C99" in str(e), e
+        return
+    raise AssertionError("a band part in a fastener seat was not caught")
+
+def test_the_real_board_places_four_usable_holes():
+    # Integration: build the actual placement and check the holes in it.
+    # band=True is what made switch-vs-hole collisions read as intentional.
+    # Band parts are safe because they are on the BACK in a socket-free
+    # strip; a fastener lands on the FRONT, so a hole must never claim that
+    # exemption -- and with it gone, a hole under a switch is a build failure.
+    import io, contextlib
+    gm.FPBOX.clear()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            mini.build_pcb()
+        holes = sorted(r for r in mini.PLACED if r.startswith("H"))
+        assert holes == ["H1", "H2", "H3", "H4"], holes
+        assert not any(r.startswith("H") for r in mini.BAND_REFS), mini.BAND_REFS
+        assert not mini._expected_overlap_mini("SW5", "H1")
+        for ref, (x, y) in zip(holes, mini.MOUNT_XY):
+            assert mini.PLACED[ref][1:3] == (x, y), (ref, mini.PLACED[ref])
+        mini.check_hole_clearance(mini.PLACED)
+        mini.check_back_clearance(mini.PLACED)
+    finally:
+        gm.FPBOX.clear()
+
+
 def test_expected_overlap_mini():
     mini.BAND_REFS.clear()
     mini.BAND_REFS.add("C99")
@@ -441,6 +508,11 @@ TESTS = [
     ("check: NPTH checked on the front too", test_back_clearance_checks_thru_holes_on_the_front_too),
     ("check: back-only features skip front", test_back_clearance_ignores_back_only_features_for_a_front_part),
     ("check: back clearance skips matrix", test_back_clearance_ignores_the_matrix_itself),
+    ("holes: clear every switch body", test_mounting_holes_clear_every_switch_body),
+    ("holes: catches one under a switch", test_hole_clearance_catches_a_hole_under_a_switch),
+    ("holes: real positions pass", test_hole_clearance_passes_for_the_real_positions),
+    ("holes: catches a band part in the seat", test_hole_clearance_catches_a_hole_on_a_band_part),
+    ("holes: the real board places four", test_the_real_board_places_four_usable_holes),
     ("check: cell catches tall part", test_cell_clearance_catches_a_tall_part_in_the_cell),
     ("check: cell allows outside", test_cell_clearance_allows_a_tall_part_outside),
     ("check: groups allow overlap", test_blocks_grouped_allows_cross_group_overlap),
