@@ -15,8 +15,12 @@ WHAT SHRANK, AND HOW
   * The old board's whole east electronics column is gone. Everything in it
     moved to the BACK, into the three clear bands between the key rows.
     Courtyard-to-courtyard those bands are only 4.05mm, but the real
-    obstacles under a key are just the Ø5.2 centre hole, two Ø3.0 leg holes
-    and the two socket pads -- which leaves 8.90mm, enough for the RP2040.
+    obstacles under a key are just the Ø5.2 centre hole, two Ø3.0 leg holes,
+    the two socket pads and the socket's plastic housing -- which leaves
+    8.23mm, enough for the RP2040.
+    Those six obstacles are not transcribed here: socket_obstacles() reads
+    them back out of gm.fp_gateron(). Transcribing them by hand is how the
+    housing came to be left out once already, and 13 pads ended up under it.
   * The RM2 stands on end in the north strip with its antenna edge against
     y=0, so the datasheet's 18.5mm RF keepout falls off the board and costs
     no area at all. The old board spent 18.5 x 14.5mm on it.
@@ -66,20 +70,36 @@ def key_xy(r, c):
 NORTH_Y1 = 17.5
 
 # Back bands, between the key rows. Derived, not guessed:
-#   top    = key_y + 7.25 (bottom of the Ø3.0 leg hole at +5.75) + 0.15
-#   bottom = key_y - 2.60 (top of the Ø5.2 centre hole)          - 0.15
-# Every socket pad and hole of both neighbouring rows lies outside this
-# range, at every X -- which is why band parts need no X planning at all.
+#   top    = key_y + 7.92 (south edge of the socket's plastic HOUSING) + 0.15
+#   bottom = key_y - 2.60 (top of the Ø5.2 centre hole)               - 0.15
+# Every socket feature of both neighbouring rows lies outside this range, at
+# every X -- which is why band parts need no X planning at all.
+#
+# The southern extreme is the housing, not the Ø3.0 leg hole at key_y + 7.25
+# these bands were originally cut from. The housing reaches 0.67mm further
+# south, and nothing caught it: the socket's own B.CrtYd stops at key_y+7.5,
+# 0.42mm short of the body it should enclose, so KiCad's DRC is blind to it
+# too. That mistake cost 8.90mm bands with 13 pads under a socket housing.
+# BAND_H below is asserted against socket_obstacles(), which is now read out
+# of gm.fp_gateron() -- so if the footprint's housing ever moves, this file
+# fails to import rather than quietly shipping the old numbers.
+BAND_TOP_OFF, BAND_BOT_OFF = 7.92 + 0.15, gm.PITCH - 2.60 - 0.15
 BANDS = {
-    "B1": (32.40, 41.30),   # RP2040 core
-    "B2": (51.45, 60.35),   # power path
-    "B3": (70.50, 79.40),   # charger, battery, mounting
+    "B1": (KY0 + BAND_TOP_OFF, KY0 + BAND_BOT_OFF),                 # RP2040 core
+    "B2": (KY0 + gm.PITCH + BAND_TOP_OFF, KY0 + gm.PITCH + BAND_BOT_OFF),
+    "B3": (KY0 + 2 * gm.PITCH + BAND_TOP_OFF,                       # charger, battery
+           KY0 + 2 * gm.PITCH + BAND_BOT_OFF),
 }
+BAND_H = BAND_BOT_OFF - BAND_TOP_OFF        # 8.23mm, was 8.90
 BAND_X0, BAND_X1 = 1.0, 75.5
 
-# Two rows per band, 2.20mm either side of centre. Holds anything with a
-# courtyard half-height <= 2.20 (0603, SOT-23, SOT-23-5, USON-8, 3225, SOD-123).
-ROW_INSET = 2.20
+# Two rows per band, 2.05mm either side of centre. The band's half-height is
+# 4.115, so this holds anything with a courtyard half-height <= 2.06 -- which
+# still covers every part placed here (0603, SOT-23, SOT-23-5, USON-8, 3225,
+# SOD-123; the SOT-23-5s are the tallest at 2.00, leaving 0.065). It used to
+# be 2.20, which no longer fits now that the bands are 0.67mm shorter.
+# The one part this does NOT cover is U1; see build_pcb().
+ROW_INSET = 2.05
 
 def band_rows(name):
     y0, y1 = BANDS[name]
@@ -145,41 +165,170 @@ def pack_row(items, y, x_start, direction, gap=0.4):
     return out
 
 
+# =========================================== reading footprints back ======
+# Pads look like:  (pad "1" smd rect (at -0.775 0 90) (size 0.9 1) ...
+# The second group is the pad type (smd / thru_hole / np_thru_hole), the
+# third \S+ swallows the shape; the optional third `at` value is the pad
+# angle, which these builders always set equal to the footprint's.
+_PAD_RE = re.compile(
+    r'\(pad "([^"]*)" (\S+) \S+ \(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\) '
+    r'\(size ([\d.]+) ([\d.]+)\)')
+_LINE_RE = re.compile(
+    r'\(fp_line \(start ([-\d.]+) ([-\d.]+)\) \(end ([-\d.]+) ([-\d.]+)\) '
+    r'\(stroke \(width [\d.]+\) \(type solid\)\) \(layer "([^"]+)"\)')
+_RECT_RE = re.compile(
+    r'\(fp_rect \(start ([-\d.]+) ([-\d.]+)\) \(end ([-\d.]+) ([-\d.]+)\) '
+    r'\(stroke \(width [\d.]+\) \(type solid\)\) \(fill none\) \(layer "([^"]+)"\)')
+_HEAD_RE = re.compile(r'\n  \(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)\n')
+_REF_RE = re.compile(r'\(property "Reference" "([^"]+)"')
+
+def _pads_of(fp):
+    """Yield (num, ptype, lx, ly, sx, sy) for every pad in a footprint."""
+    for m in _PAD_RE.finditer(fp):
+        yield (m.group(1), m.group(2), float(m.group(3)), float(m.group(4)),
+               float(m.group(6)), float(m.group(7)))
+
+
+def copper_half(fp):
+    """A footprint's copper half-extents, read back out of its own pads.
+
+    The largest |offset| + half-size in each axis. Assumes the footprint is
+    unrotated, which every caller here is.
+    """
+    hx = hy = 0.0
+    for _num, _ptype, lx, ly, sx, sy in _pads_of(fp):
+        hx = max(hx, abs(lx) + sx / 2)
+        hy = max(hy, abs(ly) + sy / 2)
+    return (hx, hy)
+
+
+def _hit(a, b):
+    """Do two (x0, y0, x1, y1) rectangles overlap? Touching does not count."""
+    return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+
+def _probe(fn, *args, **kw):
+    """Build a footprint purely to read geometry back out of it.
+
+    gm.NU() numbers UUIDs from a module-level counter, so a throwaway call
+    would shift every UUID emitted after it -- on this board, and, because
+    this module is importable, on the main one too. Snapshot and restore it
+    so a probe costs nothing.
+    """
+    ctr = gm._ctr[0]
+    try:
+        return fn(*args, **kw)
+    finally:
+        gm._ctr[0] = ctr
+
+
 # ============================================================ checks =======
 # The bands are not assumed clear -- they are proved clear, against the real
-# pads and holes rather than against courtyards. That distinction is the
-# whole design: courtyard-to-courtyard a row gap is 4.05mm and holds
-# nothing; obstacle-to-obstacle it is 8.90mm and holds the RP2040.
-SOCKET_PAD = 2.55 / 2
-def socket_obstacles():
-    """Every socket pad and NPTH hole of all 16 keys, as board rectangles."""
+# features of the socket rather than against its courtyard. That distinction
+# is the whole design: courtyard-to-courtyard a row gap is 4.05mm and holds
+# nothing; obstacle-to-obstacle it is 8.23mm and holds the RP2040.
+#
+# And the features are READ OUT of gm.fp_gateron(), not typed in again. The
+# first version of this file transcribed them by hand and omitted the plastic
+# housing, which reaches 0.67mm further south than anything else; 13 pads
+# ended up underneath it and neither this check nor KiCad's DRC (the socket's
+# B.CrtYd stops 0.42mm short of its own body) said a word. There is now one
+# description of the socket in this repo and both the board and this check
+# are built from it.
+def _socket_features():
+    """The socket's obstacles in FOOTPRINT-LOCAL mm: (x0, y0, x1, y1, thru).
+
+    `thru` marks a feature that goes through the board -- the three NPTH --
+    so it obstructs BOTH faces. The two solder pads (B.Cu) and the plastic
+    housing (B.SilkS) are back-side only.
+
+    The housing rectangle is the bounding box of the footprint's B.SilkS
+    outline, on the line centrelines; the 0.075mm stroke half-width is
+    absorbed by the 0.15mm margin the bands are cut with.
+    """
+    fp = _probe(gm.fp_gateron, "REF**", 0, 0, None, None, None)
+    feats = [(lx - sx / 2, ly - sy / 2, lx + sx / 2, ly + sy / 2,
+              ptype.endswith("thru_hole"))
+             for _num, ptype, lx, ly, sx, sy in _pads_of(fp)]
+    xs, ys = [], []
+    for m in _LINE_RE.finditer(fp):
+        if m.group(5) == "B.SilkS":
+            xs += [float(m.group(1)), float(m.group(3))]
+            ys += [float(m.group(2)), float(m.group(4))]
+    assert xs, "fp_gateron emitted no B.SilkS outline -- housing unmodelled"
+    feats.append((min(xs), min(ys), max(xs), max(ys), False))
+    assert len(feats) == 6, feats     # 3 NPTH + 2 pads + 1 housing
+    return feats
+
+
+def _switch_body():
+    """The switch's own body, from fp_gateron's F.Fab rect. FRONT side: this
+    is the 14x14mm keyswitch that plugs through the plate, not the socket."""
+    fp = _probe(gm.fp_gateron, "REF**", 0, 0, None, None, None)
+    for m in _RECT_RE.finditer(fp):
+        if m.group(5) == "F.Fab":
+            return tuple(float(m.group(i)) for i in (1, 2, 3, 4))
+    raise AssertionError("fp_gateron emitted no F.Fab body rect")
+
+
+SOCKET_FEATURES = _socket_features()    # local, 6 per key
+SWITCH_BODY = _switch_body()            # local, (-7, -7, 7, 7)
+
+# A band runs from the southernmost feature of the row above it to the
+# northernmost feature of the row below, both with the 0.15mm margin. Assert
+# that against the footprint, so a socket that grows in either direction
+# fails the import instead of quietly shipping stale band numbers.
+assert abs(max(f[3] for f in SOCKET_FEATURES) + 0.15 - BAND_TOP_OFF) < 1e-9, (
+    "BANDS were cut for a different socket than gm.fp_gateron() now draws")
+assert abs(gm.PITCH + min(f[1] for f in SOCKET_FEATURES) - 0.15
+           - BAND_BOT_OFF) < 1e-9, (
+    "BANDS were cut for a different socket than gm.fp_gateron() now draws")
+
+
+def _socket_obstacles_thru():
+    """socket_obstacles() with each rectangle's through-board flag kept."""
     out = []
     for r in range(4):
         for c in range(4):
             kx, ky = key_xy(r, c)
-            for ox, oy, rad in [(0.0, 0.0, 2.6),          # Ø5.2 centre hole
-                                (-4.4, 4.7, 1.5),         # Ø3.0 leg hole
-                                (2.6, 5.75, 1.5)]:        # Ø3.0 leg hole
-                # Grouped as kx + (ox - rad) rather than (kx + ox) - rad: the
-                # two are mathematically identical, but the ungrouped order
-                # picks up a ~4e-16 rounding error at some (kx, ox) pairs --
-                # e.g. key (0,0)'s pad-1 corner -- that breaks exact-tuple
-                # comparisons in the tests below for no geometric reason.
-                out.append((kx + (ox - rad), ky + (oy - rad),
-                            kx + (ox + rad), ky + (oy + rad)))
-            for ox, oy in [(-8.275, 4.7), (6.475, 5.75)]: # 2.55 square pads
-                out.append((kx + (ox - SOCKET_PAD), ky + (oy - SOCKET_PAD),
-                            kx + (ox + SOCKET_PAD), ky + (oy + SOCKET_PAD)))
+            for x0, y0, x1, y1, thru in SOCKET_FEATURES:
+                # Grouped as kx + x0, with x0 already reduced in local space,
+                # rather than (kx + ox) - rad: the two are mathematically
+                # identical, but the ungrouped order picks up a ~4e-16
+                # rounding error at some (kx, ox) pairs -- e.g. key (0,0)'s
+                # pad-1 corner -- that breaks exact-tuple comparisons in the
+                # tests for no geometric reason.
+                out.append((kx + x0, ky + y0, kx + x1, ky + y1, thru))
     return out
 
 
+def socket_obstacles():
+    """Every socket feature of all 16 keys, as absolute board rectangles.
+
+    Six per key: the Ø5.2 centre hole, two Ø3.0 leg holes, the two 2.55mm
+    solder pads and the plastic housing.
+    """
+    return [o[:4] for o in _socket_obstacles_thru()]
+
+
+# Parts whose COURTYARD is not their real extent, checked at their copper
+# extent instead. Filled in by build_pcb() from the footprint's own pads --
+# U1 only, and the reason is spelled out there.
+CLEARANCE_HALF = {}
+
+
 def check_back_clearance(placed):
-    """CHECK 1 -- no back-side part touches a socket pad or hole.
+    """CHECK 1 -- no part lands on a socket feature.
 
-    `placed` maps ref -> (side, x, y, halfx, halfy). Front-side parts are
-    skipped: the sockets are on B.Cu, so a front part cannot hit them.
+    `placed` maps ref -> (side, x, y, halfx, halfy).
 
-    The matrix itself is skipped too. Each key's diode tucks under its own
+    Sidedness is a property of the OBSTACLE, not of the part. The socket's
+    three NPTH go through the board, so they obstruct a front-side part
+    exactly as much as a back-side one and are checked on both sides. Only
+    the two solder pads (B.Cu) and the plastic housing (B.SilkS) are
+    back-side-only, and only those are skipped for a front part.
+
+    The matrix itself is skipped. Each key's diode tucks under its own
     switch -- the arrangement inherited from the sister keyboard -- and its
     COURTYARD does clip socket pad 1 by 0.075mm. Its copper does not: the
     diode's pad reaches key_y + 3.135 and the socket pad starts at
@@ -187,25 +336,30 @@ def check_back_clearance(placed):
     key cell, already on the fabricated main board, and is not what this
     check is for -- it is here to prove the BAND electronics are clear.
     """
-    obs = socket_obstacles()
+    obs = _socket_obstacles_thru()
     errs = []
     for ref, (side, x, y, hx, hy) in sorted(placed.items()):
-        if side != "B" or ref in MATRIX_REFS:
+        if ref in MATRIX_REFS:
             continue
-        x0, y0, x1, y1 = x - hx, y - hy, x + hx, y + hy
-        for ox0, oy0, ox1, oy1 in obs:
-            if x0 < ox1 and ox0 < x1 and y0 < oy1 and oy0 < y1:
-                errs.append("{} ({:g},{:g}) overlaps a socket obstacle at "
-                            "({:g},{:g})-({:g},{:g})".format(
-                                ref, x, y, ox0, oy0, ox1, oy1))
+        hx, hy = CLEARANCE_HALF.get(ref, (hx, hy))
+        box = (x - hx, y - hy, x + hx, y + hy)
+        for ox0, oy0, ox1, oy1, thru in obs:
+            if side != "B" and not thru:
+                continue          # back-side obstacle, front-side part
+            if _hit(box, (ox0, oy0, ox1, oy1)):
+                errs.append("{} ({:g},{:g}) on side {} overlaps a {} socket "
+                            "obstacle at ({:g},{:g})-({:g},{:g})".format(
+                                ref, x, y, side,
+                                "through-board" if thru else "back-side",
+                                ox0, oy0, ox1, oy1))
                 break
     if errs:
-        raise AssertionError("back-side clearance violations:\n  "
+        raise AssertionError("socket clearance violations:\n  "
                              + "\n  ".join(errs))
-    n = sum(1 for r, (s, *_) in placed.items()
-            if s == "B" and r not in MATRIX_REFS)
-    return ("back clearance: {} back-side parts, none touching any of the {} "
-            "socket pads/holes".format(n, len(obs)))
+    n = sum(1 for r in placed if r not in MATRIX_REFS)
+    thru = sum(1 for o in obs if o[4])
+    return ("socket clearance: {} parts vs {} socket features ({} of them "
+            "through-board, checked on both sides)".format(n, len(obs), thru))
 
 
 def check_cell_clearance():
@@ -250,7 +404,8 @@ def check_blocks_grouped():
                             .format(g1, n1, n2))
     for ref, cx, cy, hx, hy in gm.FPBOX:
         if ref.startswith("H"):
-            continue  # mounting holes are intentionally outside the blocks
+            continue  # mounting holes answer to check_hole_clearance() instead
+        hx, hy = CLEARANCE_HALF.get(ref, (hx, hy))
         grp = block_group(ref)
         inside = [n for (n, g, x0, y0, x1, y1) in BLOCKS
                   if g == grp
@@ -272,22 +427,6 @@ def check_blocks_grouped():
     return ("floorplan: {} blocks in {} groups, no same-group overlaps, every "
             "component contained".format(
                 len(BLOCKS), len({g for _, g, *_ in BLOCKS})))
-
-
-# Pads look like:  (pad "1" smd rect (at -0.775 0 90) (size 0.9 1) ...
-# Two \S+ swallow the type and shape; the optional third `at` value is the
-# pad angle, which these builders always set equal to the footprint's.
-_PAD_RE = re.compile(
-    r'\(pad "([^"]*)" \S+ \S+ \(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\) '
-    r'\(size ([\d.]+) ([\d.]+)\)')
-_HEAD_RE = re.compile(r'\n  \(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)\n')
-_REF_RE = re.compile(r'\(property "Reference" "([^"]+)"')
-
-def _pads_of(fp):
-    """Yield (num, lx, ly, sx, sy) for every pad in a footprint string."""
-    for m in _PAD_RE.finditer(fp):
-        yield (m.group(1), float(m.group(2)), float(m.group(3)),
-               float(m.group(5)), float(m.group(6)))
 
 
 EDGE_CLEAR = 0.3
@@ -317,7 +456,7 @@ def check_on_board(fps):
         # on routed track endpoints, versus 0 under the opposite sign.
         cs, sn = math.cos(math.radians(frot)), math.sin(math.radians(frot))
         swap = abs(frot % 180 - 90) < 1e-6   # 90/270 swaps a pad's extents
-        for num, lx, ly, sx, sy in _pads_of(fp):
+        for num, _ptype, lx, ly, sx, sy in _pads_of(fp):
             bx = fx + lx * cs + ly * sn
             by = fy - lx * sn + ly * cs
             if swap:
@@ -487,6 +626,7 @@ def build_pcb():
     gm.FPBOX.clear()
     PLACED.clear()
     BAND_REFS.clear()
+    CLEARANCE_HALF.clear()
 
     # ---------------------------------------------- KEY MATRIX -------
     # The fixed point. 19.05mm pitch is mechanical, so this rectangle is
@@ -592,7 +732,21 @@ def build_pcb():
     u1x, u1y = 62.00, sum(BANDS["B1"]) / 2
     rp_net = {n: netname for (n, _label, netname) in gm.RP2040_PINOUT}
     rp_net[57] = "GND"
-    fps.append(gm.fp_rp2040("U1", u1x, u1y, gm.U("sym", "U1"), rp_net, side="B"))
+    u1_fp = gm.fp_rp2040("U1", u1x, u1y, gm.U("sym", "U1"), rp_net, side="B")
+    fps.append(u1_fp)
+    # U1 is the one part whose COURTYARD does not fit a band: 8.4mm against
+    # the band's 8.23. Its real extents do. The QFN body is 7x7 and its
+    # outermost pad copper reaches +-3.95 (read back from the footprint here,
+    # not typed), so U1 clears each socket housing by 0.165mm. What overhangs
+    # is 0.25mm of empty courtyard margin -- and even that stops 0.065mm short
+    # of the housing itself, so the part is inside the real obstacles either
+    # way; only the 0.15mm safety margin the bands are cut with is spent.
+    # Shifting U1 cannot help: it is symmetric and so is the band.
+    # So the two geometric checks use its copper extent and the overlap scan
+    # keeps the full courtyard. This is one numbered exception, not a relaxed
+    # rule -- check_back_clearance() still compares a real rectangle against
+    # the sockets' real features and still fails loudly if copper lands on one.
+    CLEARANCE_HALF["U1"] = copper_half(u1_fp)
     place("U1", "B", u1x, u1y, 4.2, 4.2, band=True)
 
     xa = pack_row([("U5", 1.8), ("C22", P), ("C7", P), ("C14", P), ("C15", P),

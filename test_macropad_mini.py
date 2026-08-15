@@ -192,13 +192,25 @@ def test_pack_row_empty():
 # ---------------------------------------------------------- constants
 def test_board_and_bands_agree_with_the_key_field():
     # Every band must clear the real socket obstacles of the rows it sits
-    # between: the lowest is the Ø3.0 leg hole at key_y + 5.75 (so +7.25),
+    # between: the lowest is the socket's plastic housing, whose B.SilkS
+    # outline reaches key_y + 7.92 (NOT the Ø3.0 leg hole at key_y + 7.25,
+    # which is 0.67mm shy of it and is what these bands were first cut from);
     # the highest is the Ø5.2 centre hole at key_y - 2.60. 0.15mm margin.
     ky = [mini.KY0 + i * gm.PITCH for i in range(4)]
     for i, name in enumerate(["B1", "B2", "B3"]):
         y0, y1 = mini.BANDS[name]
-        assert abs(y0 - (ky[i] + 7.40)) < 1e-9, f"{name} top {y0}"
+        assert abs(y0 - (ky[i] + 8.07)) < 1e-9, f"{name} top {y0}"
         assert abs(y1 - (ky[i + 1] - 2.75)) < 1e-9, f"{name} bottom {y1}"
+    assert abs(mini.BAND_H - 8.23) < 1e-9, mini.BAND_H
+
+def test_row_inset_fits_the_tallest_band_part():
+    # A band row centre sits ROW_INSET from the band centre, so the tallest
+    # part it can hold has courtyard half-height BAND_H/2 - ROW_INSET. The
+    # SOT-23-5s (U2, U3) are the tallest at 2.00, and if ROW_INSET were left
+    # at its pre-fix 2.20 they would hang 0.085mm out of the band.
+    assert mini.BAND_H / 2 - mini.ROW_INSET >= 2.00, (
+        "ROW_INSET %g leaves no room for a SOT-23-5 in a %gmm band"
+        % (mini.ROW_INSET, mini.BAND_H))
 
 def test_board_holds_the_switch_field():
     # leftmost socket courtyard edge is key_x - 9.7, rightmost is key_x + 7.9
@@ -211,13 +223,49 @@ def test_board_holds_the_switch_field():
 # ---------------------------------------------------------- mini checks
 def test_socket_obstacles_shape():
     obs = mini.socket_obstacles()
-    # 16 keys x (1 centre hole + 2 leg holes + 2 pads)
-    assert len(obs) == 80, len(obs)
+    # 16 keys x (1 centre hole + 2 leg holes + 2 pads + 1 plastic housing)
+    assert len(obs) == 96, len(obs)
     kx, ky = mini.key_xy(0, 0)
     # the Ø5.2 centre hole of key (0,0)
     assert (kx - 2.6, ky - 2.6, kx + 2.6, ky + 2.6) in obs
     # socket pad 1: 2.55 square at local (-8.275, 4.7)
     assert (kx - 9.55, ky + 3.425, kx - 7.0, ky + 5.975) in obs
+
+def test_socket_obstacles_include_the_plastic_housing():
+    # THE regression test for the bug that made the whole board illegal: the
+    # socket's housing was not modelled at all, so 13 pads sat under it. The
+    # housing is the bounding box of fp_gateron's B.SilkS outline, local
+    # (-7.0, 2.53) .. (5.2, 7.92) -- and it is the southernmost feature by
+    # 0.67mm, which is what sets the top of every band.
+    obs = mini.socket_obstacles()
+    kx, ky = mini.key_xy(0, 0)
+    assert (kx - 7.0, ky + 2.53, kx + 5.2, ky + 7.92) in obs, \
+        "the socket housing is missing from socket_obstacles()"
+    south = max(o[3] for o in obs if o[1] < ky + 10)
+    assert abs(south - (ky + 7.92)) < 1e-9, \
+        f"southernmost feature of row 0 is {south - ky:g}, expected 7.92"
+
+def test_socket_obstacles_come_from_fp_gateron():
+    # Derived, not transcribed. Every feature must be findable in the text
+    # fp_gateron() actually emits, so the two can never drift apart again.
+    fp = gm.fp_gateron("REF**", 0, 0, None, None, None)
+    assert '(size 5.2 5.2)' in fp and '(at -8.275 4.7)' in fp
+    assert '(end -2 7.92)' in fp or '(start -2 7.92)' in fp, \
+        "fp_gateron's housing outline moved; socket_obstacles() must follow"
+    assert len(mini.SOCKET_FEATURES) == 6, mini.SOCKET_FEATURES
+    # three NPTH (both faces), two pads + the housing (back only)
+    assert sum(1 for f in mini.SOCKET_FEATURES if f[4]) == 3
+
+def test_back_clearance_catches_a_part_under_the_housing():
+    # A spot inside the plastic housing but clear of every hole and pad: if
+    # the housing were dropped from socket_obstacles() again, this passes.
+    kx, ky = mini.key_xy(2, 2)
+    try:
+        mini.check_back_clearance({"C99": ("B", kx - 0.5, ky + 7.5, 0.3, 0.3)})
+    except AssertionError as e:
+        assert "C99" in str(e), e
+        return
+    raise AssertionError("a part under the socket's plastic housing was not caught")
 
 def test_back_clearance_passes_for_a_band_part():
     # dead centre of B1, back side -- must be clear
@@ -234,9 +282,31 @@ def test_back_clearance_catches_a_socket_collision():
         return
     raise AssertionError("a part on top of a socket hole was not caught")
 
-def test_back_clearance_ignores_front_parts():
+def test_back_clearance_checks_thru_holes_on_the_front_too():
+    # The three NPTH go through the board, so a FRONT part collides with them
+    # exactly as a back one does. The old guard skipped every front part on
+    # the reasoning that "the sockets are on B.Cu" -- true of the two solder
+    # pads and the housing, false of the holes.
     kx, ky = mini.key_xy(1, 1)
-    mini.check_back_clearance({"R99": ("F", kx, ky, 1.5, 0.9)})
+    try:
+        mini.check_back_clearance({"R99": ("F", kx, ky, 1.5, 0.9)})
+    except AssertionError as e:
+        assert "R99" in str(e) and "through-board" in str(e), e
+        return
+    raise AssertionError("a front part sitting on the Ø5.2 centre hole was not caught")
+
+def test_back_clearance_ignores_back_only_features_for_a_front_part():
+    # The counterpart: socket pad 1 is B.Cu and the housing is B.SilkS, so a
+    # FRONT part directly over pad 1 is fine. Same rectangle on the back is not.
+    kx, ky = mini.key_xy(1, 1)
+    px, py = kx - 8.275, ky + 4.7
+    mini.check_back_clearance({"R99": ("F", px, py, 0.3, 0.3)})
+    try:
+        mini.check_back_clearance({"R99": ("B", px, py, 0.3, 0.3)})
+    except AssertionError as e:
+        assert "back-side" in str(e), e
+        return
+    raise AssertionError("a back part on socket pad 1 was not caught")
 
 def test_back_clearance_ignores_the_matrix_itself():
     # D5's courtyard clips its own socket's pad 1 by 0.075mm -- inherited,
@@ -343,6 +413,7 @@ TESTS = [
     ("pack_row: custom gap", test_pack_row_custom_gap),
     ("pack_row: empty", test_pack_row_empty),
     ("mini: bands clear the sockets", test_board_and_bands_agree_with_the_key_field),
+    ("mini: row inset fits a SOT-23-5", test_row_inset_fits_the_tallest_band_part),
     ("mini: board holds the field", test_board_holds_the_switch_field),
     ("parens: balanced", test_parens_balanced),
     ("parens: quote aware", test_parens_quote_aware),
@@ -362,9 +433,13 @@ TESTS = [
     ("rm2: rotated 270", test_rm2_rotated_270),
     ("rm2: keepout text angle", test_rm2_keepout_text_follows_rotation),
     ("check: socket obstacles", test_socket_obstacles_shape),
+    ("check: socket housing modelled", test_socket_obstacles_include_the_plastic_housing),
+    ("check: obstacles derived from fp_gateron", test_socket_obstacles_come_from_fp_gateron),
     ("check: back clearance ok", test_back_clearance_passes_for_a_band_part),
     ("check: back clearance catches", test_back_clearance_catches_a_socket_collision),
-    ("check: back clearance skips front", test_back_clearance_ignores_front_parts),
+    ("check: catches a part under the housing", test_back_clearance_catches_a_part_under_the_housing),
+    ("check: NPTH checked on the front too", test_back_clearance_checks_thru_holes_on_the_front_too),
+    ("check: back-only features skip front", test_back_clearance_ignores_back_only_features_for_a_front_part),
     ("check: back clearance skips matrix", test_back_clearance_ignores_the_matrix_itself),
     ("check: cell catches tall part", test_cell_clearance_catches_a_tall_part_in_the_cell),
     ("check: cell allows outside", test_cell_clearance_allows_a_tall_part_outside),
