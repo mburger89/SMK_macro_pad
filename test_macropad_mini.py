@@ -5,6 +5,7 @@ No pytest in this repo -- plain asserts, run with `python3 test_macropad_mini.py
 """
 import sys
 import generate_macropad as gm
+import generate_macropad_mini as mini
 
 FAILURES = []
 
@@ -168,7 +169,52 @@ def test_rm2_keepout_text_follows_rotation():
     assert '(at -8.4 0 270)' in s, "keepout text angle did not follow rot"
 
 
+# ---------------------------------------------------------- pack_row
+def test_pack_row_eastward():
+    got = mini.pack_row([("A", 1.5), ("B", 1.5), ("C", 2.0)], 10.0, 1.0, +1)
+    # A: 1.0..4.0 centre 2.5 | gap 0.4 | B: 4.4..7.4 centre 5.9 | gap 0.4
+    # C: 7.8..11.8 centre 9.8
+    assert got == {"A": 2.5, "B": 5.9, "C": 9.8}, got
+
+def test_pack_row_westward():
+    got = mini.pack_row([("A", 1.5), ("B", 1.5)], 10.0, 57.6, -1)
+    # A: 54.6..57.6 centre 56.1 | gap 0.4 | B: 51.2..54.2 centre 52.7
+    assert got == {"A": 56.1, "B": 52.7}, got
+
+def test_pack_row_custom_gap():
+    got = mini.pack_row([("A", 1.0), ("B", 1.0)], 10.0, 0.0, +1, gap=1.0)
+    assert got == {"A": 1.0, "B": 4.0}, got
+
+def test_pack_row_empty():
+    assert mini.pack_row([], 10.0, 1.0, +1) == {}
+
+
+# ---------------------------------------------------------- constants
+def test_board_and_bands_agree_with_the_key_field():
+    # Every band must clear the real socket obstacles of the rows it sits
+    # between: the lowest is the Ø3.0 leg hole at key_y + 5.75 (so +7.25),
+    # the highest is the Ø5.2 centre hole at key_y - 2.60. 0.15mm margin.
+    ky = [mini.KY0 + i * gm.PITCH for i in range(4)]
+    for i, name in enumerate(["B1", "B2", "B3"]):
+        y0, y1 = mini.BANDS[name]
+        assert abs(y0 - (ky[i] + 7.40)) < 1e-9, f"{name} top {y0}"
+        assert abs(y1 - (ky[i + 1] - 2.75)) < 1e-9, f"{name} bottom {y1}"
+
+def test_board_holds_the_switch_field():
+    # leftmost socket courtyard edge is key_x - 9.7, rightmost is key_x + 7.9
+    assert mini.KX0 - 9.7 >= mini.BOARD["x1"], "matrix hangs off the west edge"
+    assert mini.KX0 + 3 * gm.PITCH + 7.9 <= mini.BOARD["x2"], "hangs off the east"
+    assert mini.KY0 - 7.5 >= 17.5 - 1e-9, "row 0 intrudes into the north strip"
+    assert mini.KY0 + 3 * gm.PITCH + 7.5 <= mini.BOARD["y2"], "row 3 hangs off"
+
+
 TESTS = [
+    ("pack_row: eastward", test_pack_row_eastward),
+    ("pack_row: westward", test_pack_row_westward),
+    ("pack_row: custom gap", test_pack_row_custom_gap),
+    ("pack_row: empty", test_pack_row_empty),
+    ("mini: bands clear the sockets", test_board_and_bands_agree_with_the_key_field),
+    ("mini: board holds the field", test_board_holds_the_switch_field),
     ("parens: balanced", test_parens_balanced),
     ("parens: quote aware", test_parens_quote_aware),
     ("parens: unbalanced raises", test_parens_unbalanced_raises),
