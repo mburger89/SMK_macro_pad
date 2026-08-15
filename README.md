@@ -329,6 +329,53 @@ Re-check the live page before ordering — JLCPCB revises these periodically.
   Constraints page likewise reads back 0.09 clearance, 0.09 track, **0.15
   annular**, 0.25 via, 1.0/0.15 silkscreen.
 
+## Mini variant
+
+`generate_macropad_mini.py` builds `smk_macropad_mini/`: the same circuit on
+a 76.5 x 90.65mm board (down from 120 x 100mm, 42% less area) by shrinking
+the outline to the switch field and moving the electronics to the back,
+into the clear bands between the key rows. Design notes:
+`docs/superpowers/specs/2026-08-15-macropad-mini-variant-design.md`.
+
+It imports `generate_macropad.py` rather than forking it, so a fix to a
+footprint builder reaches both boards.
+
+Its own DRC run (2026-08-15, `--refill-zones` so the GND pours are actually
+filled before clearance is judged — a fresh board declares its zones without
+filled-polygon data, and skipping this flag judges clearance against empty
+pours) found 155 violations, 143 unconnected pads, and 60 schematic-parity
+notes. As with the main board, none of that is a real defect:
+
+| Count | Type | Assessment |
+|---|---|---|
+| 143 | `unconnected_items` | expected — the board is unrouted |
+| 39 | `courtyards_overlap` | expected — every one pairs a switch with a back-side part deliberately placed inside its courtyard; that's the whole reason this board is smaller. `check_back_clearance()` proves real clearance against the socket's actual pads/holes, not courtyards, and passes |
+| 39 | `lib_footprint_mismatch` | benign, same generator artifact as the main board — back-side/rotated instances vs. each library copy's default orientation |
+| 34 | `silk_overlap` / 31 `silk_over_copper` | cosmetic — ref-des text density on a much smaller board |
+| 6 | `starved_thermal` | minor — GND zone spoke count, resolves on routing/refill |
+| 4 | `npth_inside_courtyard` | expected — mounting holes sit inside the switches/parts around them, same footprint as the main board's H1–H4 |
+| 2 | `silk_edge_clearance` | cosmetic |
+
+**Zero copper violations** — no `clearance`, `copper_edge_clearance`,
+`hole_clearance`, or `hole_near_hole` entries. The 60 schematic-parity notes
+are the same categories the main board already reports (net conflicts on
+diode pads, missing MPN fields, mounting-hole "extra footprints") — compared
+directly against a same-day parity run on `smk_macropad/`, which reports the
+identical categories at different counts. Nothing here is new to this
+variant.
+
+Renders of both sides (`kicad-cli pcb render`) confirm the placement by eye:
+the switch field fills the board with only a thin margin, U6 (the RM2) sits
+top right with its blank antenna edge against the north edge, USB-C (J1) is
+on the north edge at the left, and the back shows three horizontal bands of
+parts threaded between the socket holes with the RP2040 (U1) in the top
+band.
+
+**Do not run "Update Footprints from Library" on the mini board.** Most of
+its parts are placed on B.Cu by mirroring a front-side library footprint,
+so KiCad would silently un-flip every one of them. This is the same hazard
+the main board already carries, for the same reason.
+
 ## Repo contents
 
 - `generate_macropad.py` — the actual source of truth (see above).
