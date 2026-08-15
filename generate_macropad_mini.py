@@ -143,3 +143,204 @@ def pack_row(items, y, x_start, direction, gap=0.4):
         out[ref] = cursor + direction * halfx
         cursor += direction * 2 * halfx
     return out
+
+
+# ============================================================ checks =======
+# The bands are not assumed clear -- they are proved clear, against the real
+# pads and holes rather than against courtyards. That distinction is the
+# whole design: courtyard-to-courtyard a row gap is 4.05mm and holds
+# nothing; obstacle-to-obstacle it is 8.90mm and holds the RP2040.
+SOCKET_PAD = 2.55 / 2
+def socket_obstacles():
+    """Every socket pad and NPTH hole of all 16 keys, as board rectangles."""
+    out = []
+    for r in range(4):
+        for c in range(4):
+            kx, ky = key_xy(r, c)
+            for ox, oy, rad in [(0.0, 0.0, 2.6),          # Ø5.2 centre hole
+                                (-4.4, 4.7, 1.5),         # Ø3.0 leg hole
+                                (2.6, 5.75, 1.5)]:        # Ø3.0 leg hole
+                # Grouped as kx + (ox - rad) rather than (kx + ox) - rad: the
+                # two are mathematically identical, but the ungrouped order
+                # picks up a ~4e-16 rounding error at some (kx, ox) pairs --
+                # e.g. key (0,0)'s pad-1 corner -- that breaks exact-tuple
+                # comparisons in the tests below for no geometric reason.
+                out.append((kx + (ox - rad), ky + (oy - rad),
+                            kx + (ox + rad), ky + (oy + rad)))
+            for ox, oy in [(-8.275, 4.7), (6.475, 5.75)]: # 2.55 square pads
+                out.append((kx + (ox - SOCKET_PAD), ky + (oy - SOCKET_PAD),
+                            kx + (ox + SOCKET_PAD), ky + (oy + SOCKET_PAD)))
+    return out
+
+
+def check_back_clearance(placed):
+    """CHECK 1 -- no back-side part touches a socket pad or hole.
+
+    `placed` maps ref -> (side, x, y, halfx, halfy). Front-side parts are
+    skipped: the sockets are on B.Cu, so a front part cannot hit them.
+
+    The matrix itself is skipped too. Each key's diode tucks under its own
+    switch -- the arrangement inherited from the sister keyboard -- and its
+    COURTYARD does clip socket pad 1 by 0.075mm. Its copper does not: the
+    diode's pad reaches key_y + 3.135 and the socket pad starts at
+    key_y + 3.425, so they clear by 0.29mm. That pair is a property of the
+    key cell, already on the fabricated main board, and is not what this
+    check is for -- it is here to prove the BAND electronics are clear.
+    """
+    obs = socket_obstacles()
+    errs = []
+    for ref, (side, x, y, hx, hy) in sorted(placed.items()):
+        if side != "B" or ref in MATRIX_REFS:
+            continue
+        x0, y0, x1, y1 = x - hx, y - hy, x + hx, y + hy
+        for ox0, oy0, ox1, oy1 in obs:
+            if x0 < ox1 and ox0 < x1 and y0 < oy1 and oy0 < y1:
+                errs.append("{} ({:g},{:g}) overlaps a socket obstacle at "
+                            "({:g},{:g})-({:g},{:g})".format(
+                                ref, x, y, ox0, oy0, ox1, oy1))
+                break
+    if errs:
+        raise AssertionError("back-side clearance violations:\n  "
+                             + "\n  ".join(errs))
+    n = sum(1 for r, (s, *_) in placed.items()
+            if s == "B" and r not in MATRIX_REFS)
+    return ("back clearance: {} back-side parts, none touching any of the {} "
+            "socket pads/holes".format(n, len(obs)))
+
+
+def check_cell_clearance():
+    """CHECK 2 -- nothing taller than the socket standoff sits under the cell.
+
+    The cell is taped across the sockets, which stand 3.05mm proud. Anything
+    shorter than that hides underneath; anything taller has to be outside
+    the cell rectangle. Reads gm.FPBOX, so it sees whatever was placed.
+    """
+    cx0, cy0, cx1, cy1 = CELL
+    errs = []
+    for ref, x, y, hx, hy in gm.FPBOX:
+        if ref not in TALL_REFS:
+            continue
+        if x - hx < cx1 and cx0 < x + hx and y - hy < cy1 and cy0 < y + hy:
+            errs.append("{} at ({:g},{:g}) is taller than the {:g}mm standoff "
+                        "and sits inside the cell rectangle".format(
+                            ref, x, y, CELL_MAX_HEIGHT))
+    if errs:
+        raise AssertionError("cell clearance violations:\n  " + "\n  ".join(errs))
+    return ("cell clearance: {}x{}mm cell at ({:g},{:g}), no tall part "
+            "underneath".format(round(cx1 - cx0), round(cy1 - cy0), cx0, cy0))
+
+
+def check_blocks_grouped():
+    """CHECK 4 -- grouped floorplan containment.
+
+    Same contract as gm.check_blocks(), with one relaxation: blocks carry a
+    group, and only same-group blocks must be disjoint. The back bands
+    deliberately overlap the matrix block (that IS the design), so a
+    side-agnostic 2D containment check cannot be used unmodified.
+    """
+    errs = []
+    for i in range(len(BLOCKS)):
+        n1, g1, ax0, ay0, ax1, ay1 = BLOCKS[i]
+        for j in range(i + 1, len(BLOCKS)):
+            n2, g2, bx0, by0, bx1, by1 = BLOCKS[j]
+            if g1 != g2:
+                continue
+            if ax0 < bx1 and bx0 < ax1 and ay0 < by1 and by0 < ay1:
+                errs.append("blocks overlap within group {!r}: {!r} and {!r}"
+                            .format(g1, n1, n2))
+    for ref, cx, cy, hx, hy in gm.FPBOX:
+        if ref.startswith("H"):
+            continue  # mounting holes are intentionally outside the blocks
+        grp = block_group(ref)
+        inside = [n for (n, g, x0, y0, x1, y1) in BLOCKS
+                  if g == grp
+                  and cx - hx >= x0 - 1e-6 and cx + hx <= x1 + 1e-6
+                  and cy - hy >= y0 - 1e-6 and cy + hy <= y1 + 1e-6]
+        if not inside:
+            near = [(n, round(max(x0 - (cx - hx), (cx + hx) - x1,
+                                  y0 - (cy - hy), (cy + hy) - y1), 2))
+                    for (n, g, x0, y0, x1, y1) in BLOCKS if g == grp]
+            worst = min(near, key=lambda t: t[1]) if near else ("<none>", 0)
+            errs.append("{} at ({:g},{:g}) is not fully inside any {!r} block "
+                        "(closest {!r}, overhangs by {}mm)".format(
+                            ref, cx, cy, grp, worst[0], worst[1]))
+        elif len(inside) > 1:
+            errs.append("{} sits in multiple {!r} blocks: {}".format(
+                ref, grp, inside))
+    if errs:
+        raise AssertionError("floorplan violations:\n  " + "\n  ".join(errs))
+    return ("floorplan: {} blocks in {} groups, no same-group overlaps, every "
+            "component contained".format(
+                len(BLOCKS), len({g for _, g, *_ in BLOCKS})))
+
+
+# Pads look like:  (pad "1" smd rect (at -0.775 0 90) (size 0.9 1) ...
+# Two \S+ swallow the type and shape; the optional third `at` value is the
+# pad angle, which these builders always set equal to the footprint's.
+_PAD_RE = re.compile(
+    r'\(pad "([^"]*)" \S+ \S+ \(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\) '
+    r'\(size ([\d.]+) ([\d.]+)\)')
+_HEAD_RE = re.compile(r'\n  \(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)\n')
+_REF_RE = re.compile(r'\(property "Reference" "([^"]+)"')
+
+def _pads_of(fp):
+    """Yield (num, lx, ly, sx, sy) for every pad in a footprint string."""
+    for m in _PAD_RE.finditer(fp):
+        yield (m.group(1), float(m.group(2)), float(m.group(3)),
+               float(m.group(5)), float(m.group(6)))
+
+
+EDGE_CLEAR = 0.3
+def check_on_board(fps):
+    """CHECK 5 -- every pad's copper sits >= EDGE_CLEAR inside Edge.Cuts.
+
+    Courtyards are allowed to graze the outline -- the RM2's does, by
+    design, because that is how the RF keepout gets pushed off the board --
+    but copper never is. Reads the pads back out of the generated text
+    rather than trusting a parallel bookkeeping table, so it cannot drift
+    from what actually lands in the file. np_thru_hole pads are matched too,
+    so mounting and socket holes are checked as well.
+    """
+    errs = []
+    for fp in fps:
+        ref, head = _REF_RE.search(fp), _HEAD_RE.search(fp)
+        if not ref or not head:
+            continue
+        ref = ref.group(1)
+        fx, fy = float(head.group(1)), float(head.group(2))
+        frot = float(head.group(3) or 0.0)
+        cs, sn = math.cos(math.radians(frot)), math.sin(math.radians(frot))
+        swap = abs(frot % 180 - 90) < 1e-6   # 90/270 swaps a pad's extents
+        for num, lx, ly, sx, sy in _pads_of(fp):
+            bx = fx + lx * cs + ly * sn
+            by = fy - lx * sn + ly * cs
+            if swap:
+                sx, sy = sy, sx
+            for lo, hi, axis in [(bx - sx / 2, bx + sx / 2, "x"),
+                                 (by - sy / 2, by + sy / 2, "y")]:
+                bl, bh = BOARD[axis + "1"], BOARD[axis + "2"]
+                if lo < bl + EDGE_CLEAR - 1e-6 or hi > bh - EDGE_CLEAR + 1e-6:
+                    errs.append("{} pad {} spans {}={:g}..{:g}, outside the "
+                                "{:g}..{:g} outline less {}mm".format(
+                                    ref, num, axis, lo, hi, bl, bh, EDGE_CLEAR))
+    if errs:
+        raise AssertionError("copper-to-edge violations:\n  "
+                             + "\n  ".join(sorted(set(errs))))
+    return ("copper-to-edge: every pad on {} footprints is >= {}mm inside "
+            "Edge.Cuts".format(len(fps), EDGE_CLEAR))
+
+
+# ---- CHECK 3 -- reuse gm.check_overlaps() with an extended expectation ----
+# gm.check_overlaps() reads the module-global _expected_overlap, so swapping
+# that global is enough to teach it this variant's one legitimate new
+# collision: band electronics living inside the switch courtyards.
+_gm_expected_overlap = gm._expected_overlap
+
+def _expected_overlap_mini(r1, r2):
+    if _gm_expected_overlap(r1, r2):
+        return True          # each key's diode under its own switch
+    sw = {f"SW{i}" for i in range(1, 17)}
+    return ((r1 in sw and r2 in BAND_REFS) or
+            (r2 in sw and r1 in BAND_REFS))
+
+gm._expected_overlap = _expected_overlap_mini

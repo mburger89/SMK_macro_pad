@@ -208,6 +208,106 @@ def test_board_holds_the_switch_field():
     assert mini.KY0 + 3 * gm.PITCH + 7.5 <= mini.BOARD["y2"], "row 3 hangs off"
 
 
+# ---------------------------------------------------------- mini checks
+def test_socket_obstacles_shape():
+    obs = mini.socket_obstacles()
+    # 16 keys x (1 centre hole + 2 leg holes + 2 pads)
+    assert len(obs) == 80, len(obs)
+    kx, ky = mini.key_xy(0, 0)
+    # the Ø5.2 centre hole of key (0,0)
+    assert (kx - 2.6, ky - 2.6, kx + 2.6, ky + 2.6) in obs
+    # socket pad 1: 2.55 square at local (-8.275, 4.7)
+    assert (kx - 9.55, ky + 3.425, kx - 7.0, ky + 5.975) in obs
+
+def test_back_clearance_passes_for_a_band_part():
+    # dead centre of B1, back side -- must be clear
+    y0, y1 = mini.BANDS["B1"]
+    mid = (y0 + y1) / 2
+    mini.check_back_clearance({"C99": ("B", 40.0, mid, 1.5, 0.9)})
+
+def test_back_clearance_catches_a_socket_collision():
+    kx, ky = mini.key_xy(1, 1)
+    try:
+        mini.check_back_clearance({"C99": ("B", kx, ky, 1.5, 0.9)})
+    except AssertionError as e:
+        assert "C99" in str(e)
+        return
+    raise AssertionError("a part on top of a socket hole was not caught")
+
+def test_back_clearance_ignores_front_parts():
+    kx, ky = mini.key_xy(1, 1)
+    mini.check_back_clearance({"R99": ("F", kx, ky, 1.5, 0.9)})
+
+def test_back_clearance_ignores_the_matrix_itself():
+    # D5's courtyard clips its own socket's pad 1 by 0.075mm -- inherited,
+    # already fabricated, and not what this check is about.
+    kx, ky = mini.key_xy(1, 1)
+    mini.check_back_clearance({"D5": ("B", kx - 8.5, ky + 1.0, 1.15, 2.5)})
+
+def test_cell_clearance_catches_a_tall_part_in_the_cell():
+    gm.FPBOX.clear()
+    gm.track("J2", 38.0, 47.0, 2.9, 3.28)   # mid-cell
+    try:
+        mini.check_cell_clearance()
+    except AssertionError as e:
+        assert "J2" in str(e)
+        return
+    finally:
+        gm.FPBOX.clear()
+    raise AssertionError("a tall part inside the cell was not caught")
+
+def test_cell_clearance_allows_a_tall_part_outside():
+    gm.FPBOX.clear()
+    gm.track("J2", 12.0, 74.95, 2.9, 3.28)  # band B3, below the cell
+    try:
+        mini.check_cell_clearance()
+    finally:
+        gm.FPBOX.clear()
+
+def test_blocks_grouped_allows_cross_group_overlap():
+    gm.FPBOX.clear()
+    gm.track("C99", 40.0, 36.85, 1.5, 0.9)          # elec, inside B1
+    gm.track("SW1", *mini.key_xy(0, 0), 8.8, 7.5)   # matrix, overlaps B1
+    try:
+        mini.check_blocks_grouped()
+    finally:
+        gm.FPBOX.clear()
+
+def test_blocks_grouped_catches_a_homeless_part():
+    gm.FPBOX.clear()
+    gm.track("C99", 40.0, 46.0, 1.5, 0.9)   # between B1 and B2, in no block
+    try:
+        mini.check_blocks_grouped()
+    except AssertionError as e:
+        assert "C99" in str(e)
+        return
+    finally:
+        gm.FPBOX.clear()
+    raise AssertionError("a part outside every elec block was not caught")
+
+def test_on_board_catches_copper_past_the_edge():
+    fp = gm.fp_0603("R99", "1k", 0.2, 40.0, 0, None, "GND", "GND")
+    try:
+        mini.check_on_board([fp])
+    except AssertionError as e:
+        assert "R99" in str(e)
+        return
+    raise AssertionError("copper hanging off the west edge was not caught")
+
+def test_on_board_passes_for_an_interior_part():
+    mini.check_on_board([gm.fp_0603("R99", "1k", 40.0, 40.0, 0, None, "GND", "GND")])
+
+def test_expected_overlap_mini():
+    mini.BAND_REFS.clear()
+    mini.BAND_REFS.add("C99")
+    assert mini._expected_overlap_mini("SW7", "D7")     # base rule survives
+    assert mini._expected_overlap_mini("SW3", "C99")    # band part under a socket
+    assert mini._expected_overlap_mini("C99", "SW3")    # order independent
+    assert not mini._expected_overlap_mini("SW17", "C99")  # SW17 is the slide switch
+    assert not mini._expected_overlap_mini("C99", "C98")   # two band parts colliding
+    mini.BAND_REFS.clear()
+
+
 TESTS = [
     ("pack_row: eastward", test_pack_row_eastward),
     ("pack_row: westward", test_pack_row_westward),
@@ -232,6 +332,18 @@ TESTS = [
     ("rm2: default unchanged", test_rm2_default_unchanged),
     ("rm2: rotated 270", test_rm2_rotated_270),
     ("rm2: keepout text angle", test_rm2_keepout_text_follows_rotation),
+    ("check: socket obstacles", test_socket_obstacles_shape),
+    ("check: back clearance ok", test_back_clearance_passes_for_a_band_part),
+    ("check: back clearance catches", test_back_clearance_catches_a_socket_collision),
+    ("check: back clearance skips front", test_back_clearance_ignores_front_parts),
+    ("check: back clearance skips matrix", test_back_clearance_ignores_the_matrix_itself),
+    ("check: cell catches tall part", test_cell_clearance_catches_a_tall_part_in_the_cell),
+    ("check: cell allows outside", test_cell_clearance_allows_a_tall_part_outside),
+    ("check: groups allow overlap", test_blocks_grouped_allows_cross_group_overlap),
+    ("check: groups catch homeless", test_blocks_grouped_catches_a_homeless_part),
+    ("check: on-board catches edge", test_on_board_catches_copper_past_the_edge),
+    ("check: on-board passes inside", test_on_board_passes_for_an_interior_part),
+    ("check: expected-overlap rule", test_expected_overlap_mini),
 ]
 
 if __name__ == "__main__":
