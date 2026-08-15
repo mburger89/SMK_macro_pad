@@ -7,7 +7,7 @@
 	(title_block
 		(title "SMK Macro Pad -- 4x4, RP2040 + Raspberry Pi RM2 wireless")
 		(rev "A")
-		(comment 1 "RP2040 chip-down + RM2 wireless module (VERIFY before fab), Li-ion, hot-swap Gateron KS-33")
+		(comment 1 "RP2040 chip-down + RM2 wireless module, Li-ion, hot-swap Gateron KS-33")
 	)
 	(lib_symbols
 		(symbol
