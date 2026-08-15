@@ -42,6 +42,7 @@ Routing is NOT done here; the board ships ratsnest-only.
 import math
 import os
 import re
+import shutil
 
 import generate_macropad as gm
 
@@ -986,6 +987,40 @@ def build_pcb():
 
 
 # ============================================================ main =========
+MODELS = "3dmodels"
+
+def link_3dmodels():
+    """Make ${KIPRJMOD}/3dmodels resolve inside the mini project.
+
+    Five of the exported footprints reference ${KIPRJMOD}/3dmodels/... and the
+    directory only exists under smk_macropad/, so the mini board opened with
+    five missing models -- including gateron_socket.wrl and Gateron_KS-33.step.
+    That matters more here than it would elsewhere: the 3D viewer is the only
+    independent MECHANICAL check this board has, and its whole argument is
+    mechanical. The socket is the part the bands are threaded around.
+
+    Symlinked, not copied. The directory is 708kB and 705kB of that is one
+    binary STEP file; a second copy in git would be a duplicate that can
+    silently drift from the original. Falls back to a real copy on platforms
+    where symlinks are unavailable.
+    """
+    src = os.path.join(gm.OUT, "smk_macropad", MODELS)
+    dst = os.path.join(PRJDIR, MODELS)
+    if not os.path.isdir(src):
+        print(f"3dmodels: {src} is missing -- nothing to link")
+        return
+    if os.path.islink(dst) or os.path.exists(dst):
+        print(f"3dmodels: already present at {MODELS}/")
+        return
+    rel = os.path.relpath(src, PRJDIR)
+    try:
+        os.symlink(rel, dst)
+        print(f"3dmodels: symlinked {MODELS} -> {rel}")
+    except OSError as e:
+        shutil.copytree(src, dst)
+        print(f"3dmodels: symlink unavailable ({e}), copied {src}")
+
+
 def main():
     gm.FPBOX.clear()
     gm.guard_existing_board()          # reads gm.PRJDIR -- repointed at import
@@ -1015,6 +1050,9 @@ def main():
     # still connected". The schematic is reused verbatim, so it should read
     # exactly as it does for the main board.
     gm.export_libs()
+    # After export_libs(), because that is what writes the kbd.pretty entries
+    # whose (model "${KIPRJMOD}/3dmodels/...") paths this satisfies.
+    link_3dmodels()
 
 
 if __name__ == "__main__":
