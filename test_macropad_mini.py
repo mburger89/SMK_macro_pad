@@ -297,6 +297,35 @@ def test_on_board_catches_copper_past_the_edge():
 def test_on_board_passes_for_an_interior_part():
     mini.check_on_board([gm.fp_0603("R99", "1k", 40.0, 40.0, 0, None, "GND", "GND")])
 
+def test_on_board_handles_a_rotated_footprint():
+    # SW17's real placement: a slide switch turned 90 degrees so its actuator
+    # points out through the west edge. Its widest copper is a mounting pad
+    # 2.4mm across at x = 3.45, so it reaches x = 2.25 -- comfortably inside.
+    mini.check_on_board([gm.fp_slide("SW17", 3.45, 8.75, 90, None,
+                                     {1: "VSYS", 2: "EN_LDO", 3: "GND"})])
+
+def test_on_board_catches_a_rotated_part_over_the_edge():
+    # Same part 2.45mm further west: the mounting pad now reaches x = -0.2.
+    try:
+        mini.check_on_board([gm.fp_slide("SW17", 1.0, 8.75, 90, None,
+                                         {1: "VSYS", 2: "EN_LDO", 3: "GND"})])
+    except AssertionError as e:
+        assert "SW17" in str(e)
+        return
+    raise AssertionError("rotated copper off the west edge was not caught")
+
+def test_on_board_swaps_pad_extents_when_rotated():
+    # The discriminating case. At rot 90 fp_slide's 1.2 x 2.4 mounting pad is
+    # rendered 2.4 wide, so at x=1.0 it reaches -0.2 and must be caught. If the
+    # 90/270 extents swap were dropped the pad would read as 1.2 wide, reach
+    # only 0.4, and slip through -- so this test fails loudly if `swap` breaks.
+    try:
+        mini.check_on_board([gm.fp_slide("SW17", 1.0, 8.75, 90, None, {})])
+    except AssertionError as e:
+        assert "x=-0.2" in str(e) or "-0.2" in str(e), str(e)
+        return
+    raise AssertionError("the 90/270 extents swap is not being applied")
+
 def test_expected_overlap_mini():
     mini.BAND_REFS.clear()
     mini.BAND_REFS.add("C99")
@@ -343,6 +372,9 @@ TESTS = [
     ("check: groups catch homeless", test_blocks_grouped_catches_a_homeless_part),
     ("check: on-board catches edge", test_on_board_catches_copper_past_the_edge),
     ("check: on-board passes inside", test_on_board_passes_for_an_interior_part),
+    ("check: on-board rotated part", test_on_board_handles_a_rotated_footprint),
+    ("check: on-board rotated over edge", test_on_board_catches_a_rotated_part_over_the_edge),
+    ("check: on-board swaps extents", test_on_board_swaps_pad_extents_when_rotated),
     ("check: expected-overlap rule", test_expected_overlap_mini),
 ]
 

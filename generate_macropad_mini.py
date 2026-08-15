@@ -309,6 +309,12 @@ def check_on_board(fps):
         ref = ref.group(1)
         fx, fy = float(head.group(1)), float(head.group(2))
         frot = float(head.group(3) or 0.0)
+        # KiCad maps a footprint-local point to the board as
+        #   (fx + lx*cosR + ly*sinR,  fy - lx*sinR + ly*cosR)
+        # Sign confirmed against the fabricated smk_macropad board: of its
+        # rotated footprints only SW17 (fp_slide) is asymmetric enough to
+        # discriminate, and under this convention 2 of its pads land exactly
+        # on routed track endpoints, versus 0 under the opposite sign.
         cs, sn = math.cos(math.radians(frot)), math.sin(math.radians(frot))
         swap = abs(frot % 180 - 90) < 1e-6   # 90/270 swaps a pad's extents
         for num, lx, ly, sx, sy in _pads_of(fp):
