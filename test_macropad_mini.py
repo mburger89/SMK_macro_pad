@@ -106,6 +106,41 @@ def test_back_model_is_flipped():
     assert "(rotate (xyz 0 180 0))" in b, "3D model not flipped for the back"
     assert "(offset (xyz 0 0 -1.6))" in b, "3D model not offset through the board"
 
+def test_sot23_back_mirrors():
+    gm._ctr[0] = 0
+    b = gm.fp_sot23("Q1", "DMG3415U", 10.0, 20.0, 0, None, {}, side="B")
+    assert '(pad "1" smd rect (at 0.95 1.1)' in b, "pin 1 not mirrored"
+    assert '(pad "2" smd rect (at -0.95 1.1)' in b, "pin 2 not mirrored"
+    assert '(pad "3" smd rect (at 0 -1.1)' in b, "pin 3 should stay on the axis"
+    assert "F." not in b, "front layer leaked into a back-side footprint"
+
+def test_crystal_back_mirrors():
+    gm._ctr[0] = 0
+    b = gm.fp_crystal_smd("Y1", "12MHz", 10.0, 20.0, 0, None, "XIN", "XOUT",
+                          side="B")
+    assert '(pad "1" smd rect (at 1.3 0)' in b, "pad 1 not mirrored"
+    assert '(pad "2" smd rect (at -1.3 0)' in b, "pad 2 not mirrored"
+    assert "F." not in b, "front layer leaked into a back-side footprint"
+
+def test_swd_header_back_swaps_layers_only():
+    # Through-hole: every pad is on the local X axis, so there is nothing to
+    # mirror. What must change is the silk/fab/courtyard side.
+    gm._ctr[0] = 0
+    b = gm.fp_swd_header("J3", 10.0, 20.0, 0, None, "SWCLK", "GND", "SWDIO",
+                         side="B")
+    assert '(layer "B.Cu")' in b, "footprint not on the back"
+    # fp_swd_header hand-writes its thru_hole pad strings and always emits
+    # the trailing angle field (unlike the shared pad() helper, which omits
+    # it when zero); the committed, already-fabricated
+    # smk_macropad/kbd.pretty/SWD_HEADER_1x03.kicad_mod library entry has
+    # this exact "(at 0 2.54 0)" text on its front-side pad 1, so that is
+    # the correct back-side text too -- only x/y may move, not the format.
+    assert '(pad "1" thru_hole rect (at 0 2.54 0)' in b, "pad 1 moved off axis"
+    assert '(layers "*.Cu" "*.Mask")' in b, "THT pads must stay on all copper"
+    assert '(layer "B.SilkS")' in b and '(layer "B.CrtYd")' in b
+    assert '(layer "B.Fab")' in b
+    assert "F." not in b, "front layer leaked into a back-side footprint"
+
 
 TESTS = [
     ("parens: balanced", test_parens_balanced),
@@ -119,6 +154,9 @@ TESTS = [
     ("side: rp2040 back mirrors", test_rp2040_back_mirrors_pin1_and_sides),
     ("side: sot23-5 back mirrors", test_sot23_5_back_mirrors),
     ("side: back model flipped", test_back_model_is_flipped),
+    ("side: sot23 back mirrors", test_sot23_back_mirrors),
+    ("side: crystal back mirrors", test_crystal_back_mirrors),
+    ("side: swd header back swaps layers", test_swd_header_back_swaps_layers_only),
 ]
 
 if __name__ == "__main__":
