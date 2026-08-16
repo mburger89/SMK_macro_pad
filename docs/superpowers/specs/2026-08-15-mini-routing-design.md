@@ -40,7 +40,29 @@ ever adds segments and vias.
 
 `route_macropad_mini.py` imports `heal_nets` as a library — `Board`,
 `Obstacles`, `route`, `components`, `width_for` — it does not fork it.
-No new dependencies; everything stays stdlib.
+No new dependencies; the compute layer stays stdlib.
+
+### Emission and verification go through the KiCad MCP (user directive)
+
+The router's *computation* is pure Python — the MCP does not route. But
+everything that touches KiCad goes through the MCP bridge (live IPC,
+verified connected, KiCad 10.0.5, the mini board open in the editor):
+
+| Step | Tool |
+|---|---|
+| write tracks | `pcb_add_tracks` (batched; lands as proper undo steps) |
+| write vias | `pcb_add_vias` |
+| refill pours | `pcb_refill_zones` |
+| DRC | `pcb_run_drc` (refill + schematic parity on by default) |
+| per-net status | `pcb_net_report` |
+| renders | `pcb_render` |
+| persist | `pcb_save` |
+| after regeneration | `kicad_refresh_editor` so the open editor reloads from disk |
+
+The compute layer is backend-independent: it produces a plain list of
+segments and vias. The MCP emitter is the primary backend; a file-append
+emitter (heal_nets' existing `_emit` path) remains so the test suite and
+any headless run work without a GUI. Both consume the same geometry.
 
 ### Engine changes to `heal_nets.py` (all backward-compatible)
 
@@ -173,8 +195,12 @@ enforced by the project `.dru`.
 **Gate C — tests** (extend `test_macropad_mini.py`, plain asserts):
 `allowed_layers` genuinely excludes In1 from both stepping and via
 placement; NPTH blocks all four layers; the stub-clearance arithmetic;
-**determinism** — routing the same board twice yields byte-identical
-output (no RNG, sorted iteration everywhere).
+**determinism** — running the compute layer twice on the same board yields
+a byte-identical geometry dump (no RNG, sorted iteration everywhere).
+Determinism is asserted on the router's *computed* segment/via list, not
+on the `.kicad_pcb`: KiCad assigns fresh UUIDs to IPC-added items, so the
+board file itself cannot be byte-stable under MCP emission. Tests run
+headless against the compute layer and the file-append emitter.
 
 **Gate D — eyeballs.** Renders of both sides, read by a human, plus a
 summary report: segment/via counts, total copper length, per-net status,
@@ -184,15 +210,19 @@ and an empty worklist.
 
 ```
 rm -f smk_macropad_mini/smk_macropad_mini.kicad_pcb
-python3 generate_macropad_mini.py && python3 route_macropad_mini.py
+python3 generate_macropad_mini.py     # rebuild placement on disk
+# kicad_refresh_editor(pcb)           # open editor reloads from disk
+python3 route_macropad_mini.py        # compute; emit via MCP; refill; DRC; save
 ```
 
 Deleting a fully script-produced file is safe, and `guard_existing_board()`
-stays untouched — no `--force`, no sentinel hacks. **The day the routed
-board is hand-edited in KiCad, the deleting stops, and the guard protects
-it exactly as it protects the main board.** Symmetrically,
-`route_macropad_mini.py` refuses to run on a board that already contains
-segments.
+stays untouched — no `--force`, no sentinel hacks. With the board open in
+KiCad, `kicad_refresh_editor` replaces "close KiCad" after regeneration.
+**The day the routed board is hand-edited in KiCad, the deleting stops,
+and the guard protects it exactly as it protects the main board.**
+Symmetrically, `route_macropad_mini.py` refuses to run on a board that
+already contains segments (checked via `pcb_summary` on the live board, or
+the file when headless).
 
 ## Out of scope
 
