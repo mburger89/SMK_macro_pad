@@ -651,6 +651,19 @@ def test_route_chain_failure_lands_on_worklist():
     assert not ok and plan.worklist
 
 
+# ---------------------------------------------------------- critical phase
+def test_phase_critical_closes_its_nets():
+    b = rt.load_board(); plan = rt.Plan()
+    tips = rt.escape_fanout(b, plan)
+    rt.phase_critical(b, plan, tips)
+    assert not plan.worklist, plan.worklist
+    assert rt.usb_skew(plan) <= 0.5, rt.usb_skew(plan)
+    # crystal never left B.Cu and never used a via
+    xt = [s for s in plan.segs if s[0] in ("XIN", "XOUT")]
+    assert xt and all(s[1] == "B.Cu" for s in xt)
+    assert not [v for v in plan.vias if v[0] in ("XIN", "XOUT")]
+
+
 TESTS = [
     ("pack_row: eastward", test_pack_row_eastward),
     ("pack_row: westward", test_pack_row_westward),
@@ -715,6 +728,7 @@ TESTS = [
     ("driver: chain connects pads", test_route_chain_connects_two_real_pads),
     ("driver: layer restriction", test_route_chain_respects_layer_restriction),
     ("driver: failure -> worklist", test_route_chain_failure_lands_on_worklist),
+    ("phase: critical closes its nets", test_phase_critical_closes_its_nets),
 ]
 
 if __name__ == "__main__":

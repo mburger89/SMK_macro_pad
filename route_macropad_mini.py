@@ -222,5 +222,284 @@ def route_chain(board, plan, net, targets, width=None, layers=None,
             all_ok = False
     return all_ok
 
+def usb_skew(plan):
+    """|sum of USB_DM segment lengths - sum of USB_DP segment lengths|, in mm.
+    A rough proxy for the two differential legs being length-matched."""
+    def total(net):
+        return sum(math.hypot(x2 - x1, y2 - y1)
+                   for n, L, x1, y1, x2, y2, w in plan.segs if n == net)
+    return abs(total("USB_DM") - total("USB_DP"))
+
+W_ESCAPE = 0.15    # trace width for anything that has to thread the QFN's
+                    # 0.4mm-pitch escape fan -- W_SIG (0.25) locks up there
+W_QSPI = 0.08       # QSPI's escape stubs sit in the same tight row PLUS the
+                    # USB dive corridor overlaps it (Note 4's "USB via
+                    # pocket" and the QSPI escape row are the same
+                    # rectangle) -- even W_ESCAPE is too wide for six
+                    # signals plus USB to coexist there; verified this is a
+                    # via-clearance (not search-radius) limit: neither a
+                    # bigger margins tuple nor F.Cu as a third layer changes
+                    # the outcome, only trace width does
+
+def _route_direct(board, plan, net, src, dst, width, layers,
+                   margins=(6.0, 12.0, 24.0)):
+    """Route `net` from an explicit `src` point list to an explicit `dst`
+    point list, bypassing route_chain's net_points()-derived src (which is
+    every bare pad the net owns, not just the two clusters we mean to join).
+
+    Why this exists: route_chain's hop always lets A* start from ANY point
+    the net owns, including still-bare sibling pads. When a net has a pair
+    of pads much closer to EACH OTHER than to the rest of the net (J1's
+    reversibility duplicates 1mm apart, U4's flow-through pins 2.6mm apart,
+    RM2_DATA's R10/R11 4.76mm apart, RM2_ON's U6.12/13 1.5mm apart -- all
+    far from their net's other pads), that hop always wires the close pair
+    together FIRST, no matter what order route_chain's targets are given in
+    -- the pair is simply the nearest copper to itself. Verified concretely:
+    routing USB_DM's stub -> waypoint -> U4 -> J1 chain through route_chain
+    left it in 3 disjoint electrical islands (checked with
+    heal_nets.components()), because each hop landed on the nearer sibling
+    pad instead of the distant tree. Naming the exact src/dst here removes
+    the competing sibling from the running and forces the specific bridge.
+
+    Same commit/worklist contract as route_chain's per-hop body: succeeds by
+    calling plan.commit and returning True, or appends `(net, dst)` to
+    plan.worklist and returns False.
+    """
+    obs = hn.Obstacles(board, net)
+    pts = src + dst
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    bx0, by0, bx1, by1 = board.bbox
+    for margin in margins:
+        bbox = (max(bx0, min(xs) - margin), max(by0, min(ys) - margin),
+                min(bx1, max(xs) + margin), min(by1, max(ys) + margin))
+        r = hn.route(board, obs, net, src, dst, width, bbox,
+                     allowed_layers=layers)
+        if r is not None:
+            segs, vias = r
+            plan.commit(board, segs, vias)
+            return True
+    plan.worklist.append((net, dst))
+    return False
+
+def phase_critical(board, plan, tips):
+    """Route the critical-path nets, in this fixed order: crystal, USB pair,
+    RM2 gSPI, then the SWD/RUN/BOOTSEL/QSPI tail. Each chain's targets are
+    ordered so the tree grows outward from the U1 escape stub already
+    committed by `escape_fanout` -- see route_chain's docstring for the exact
+    (deliberately weak) guarantee this relies on. Four nets (USB_DM, USB_DP,
+    RM2_DATA, RM2_ON) have a close sibling-pad pair route_chain would glue to
+    itself before ever reaching the stub; those use `_route_direct` for the
+    hops that must name their endpoints exactly. See _route_direct's
+    docstring for why.
+    """
+    # 1) Crystal -- both legs stay on B.Cu (no vias: a via needs 2 layers).
+    hn.log("phase_critical: XIN")
+    route_chain(board, plan, "XIN", [("Y1", "1"), ("C20", "1")],
+                layers=["B.Cu"])
+    hn.log("phase_critical: XOUT")
+    route_chain(board, plan, "XOUT", [("Y1", "2"), ("C21", "1")],
+                layers=["B.Cu"])
+
+    # 2) USB pair -- dive at the verified via-pocket waypoint right next to
+    # the U1 stub, then run the corridor across the board to U4 (a
+    # flow-through ESD part: pins 1/6 and 3/4 are the same net on opposite
+    # sides) and finally to J1's reversibility-duplicate pads. U4's two pins
+    # and J1's two pins are each other's nearest neighbour, so they always
+    # link to each other first (see _route_direct); the tree is then bridged
+    # to each cluster explicitly, by name, in the direction stub -> U4 -> J1.
+    usb_layers = ["F.Cu", "B.Cu"]
+
+    def route_usb_leg(net, pin, dive, u4_pads, j1_pads, u4_j1_via=None):
+        hn.log(f"phase_critical: {net}")
+        stub = [(tips[pin][0], tips[pin][1], "B.Cu")]
+        wp = [(dive[0], dive[1], dive[2])]
+        u4 = pad_pts(board, "U4", u4_pads[0]) + pad_pts(board, "U4", u4_pads[1])
+        j1 = pad_pts(board, "J1", j1_pads[0]) + pad_pts(board, "J1", j1_pads[1])
+        _route_direct(board, plan, net, stub, wp, W_ESCAPE, usb_layers)
+        _route_direct(board, plan, net, pad_pts(board, "U4", u4_pads[0]),
+                     pad_pts(board, "U4", u4_pads[1]), W_ESCAPE, usb_layers)
+        _route_direct(board, plan, net, pad_pts(board, "J1", j1_pads[0]),
+                     pad_pts(board, "J1", j1_pads[1]), W_ESCAPE, usb_layers)
+        _route_direct(board, plan, net, stub + wp, u4, W_ESCAPE, usb_layers)
+        if u4_j1_via is None:
+            _route_direct(board, plan, net, u4, j1, W_ESCAPE, usb_layers)
+        else:
+            _route_direct(board, plan, net, u4, [u4_j1_via], W_ESCAPE, usb_layers)
+            _route_direct(board, plan, net, [u4_j1_via], j1, W_ESCAPE, usb_layers)
+
+    # DP's direct U4->J1 hop naturally lands ~80.7mm (routed second, so it
+    # detours around DM's already-committed copper); DM's own direct U4->J1
+    # hop is only ~69.0mm -- an 11.7mm skew, real geometry, not a routing
+    # fluke (confirmed: neither hop count nor an unrelated waypoint on DP's
+    # side changes DP's 80.7mm total, since A* still finds the same
+    # shortest path underneath). Padding DM back out to match, via one
+    # explicit waypoint that both hops must actually clear (both checked to
+    # return True, not just silently drop the bridge -- an earlier attempt
+    # at padding DP instead left it in two disconnected islands because the
+    # chosen waypoint made both hops fail while length still came out close
+    # by coincidence), closes the gap to within 0.07mm. The waypoint's y was
+    # swept in 0.05mm steps against the real usb_skew() output to land here.
+    route_usb_leg("USB_DM", 46, (66.8, 31.8, "F.Cu"), ("1", "6"), ("A7", "B7"),
+                  u4_j1_via=(20.3, 16.0, "F.Cu"))
+    route_usb_leg("USB_DP", 47, (66.0, 31.8, "F.Cu"), ("3", "4"), ("A6", "B6"))
+    hn.log(f"phase_critical: usb_skew = {usb_skew(plan):.3f} mm")
+
+    # 3) RM2 gSPI -- module pads, through the isolation resistors where the
+    # net actually passes through them, back to U1's west-face stub tips.
+    # RM2_DATA (R10/R11, 4.76mm apart) and RM2_ON (U6.12/13, 1.5mm apart)
+    # have the same close-sibling-pair issue as USB, fixed the same way.
+    hn.log("phase_critical: RM2_SCLK")
+    route_chain(board, plan, "RM2_SCLK", [("U6", "3")], width=W_ESCAPE)
+
+    hn.log("phase_critical: RM2_DATA")
+    stub36 = [(tips[36][0], tips[36][1], "B.Cu")]
+    r10, r11 = pad_pts(board, "R10", "1"), pad_pts(board, "R11", "1")
+    _route_direct(board, plan, "RM2_DATA", r11, r10, W_ESCAPE, SIGNAL_LAYERS)
+    _route_direct(board, plan, "RM2_DATA", stub36, r11 + r10, W_ESCAPE,
+                 SIGNAL_LAYERS)
+    route_chain(board, plan, "RM2_DATA", [("U6", "5")], width=W_ESCAPE)
+
+    hn.log("phase_critical: RM2_DOUT")
+    route_chain(board, plan, "RM2_DOUT", [("R10", "2"), ("U6", "6")],
+                width=W_ESCAPE)
+    hn.log("phase_critical: RM2_NIRQ")
+    route_chain(board, plan, "RM2_NIRQ", [("R11", "2"), ("U6", "10")],
+                width=W_ESCAPE)
+    # RM2_CS and RM2_ON's stubs (U1.37, U1.35) sit west of U1's south face;
+    # a direct route_chain hop toward U6's east side draws a diagonal that
+    # cuts straight through the QSPI escape row's F.Cu (verified: RM2_CS's
+    # unconstrained path passed through (67.3, 32.0)-(67.4, 30.2), exactly
+    # where QSPI's vias need to land, sealing several of them off with no
+    # via-capable point left anywhere in reach). Routing the traversal on
+    # B.Cu/In2.Cu only to a waypoint east of the row, THEN allowing the
+    # F.Cu dive onto U6's pads only in open territory near U6 itself, keeps
+    # that corridor clear for QSPI.
+    hn.log("phase_critical: RM2_CS")
+    stub37 = [(tips[37][0], tips[37][1], "B.Cu")]
+    mid_cs = [(69.0, 18.0, "B.Cu")]
+    _route_direct(board, plan, "RM2_CS", stub37, mid_cs, W_ESCAPE,
+                 ["B.Cu", "In2.Cu"])
+    _route_direct(board, plan, "RM2_CS", mid_cs, pad_pts(board, "U6", "9"),
+                 W_ESCAPE, SIGNAL_LAYERS)
+
+    hn.log("phase_critical: RM2_ON")
+    stub35 = [(tips[35][0], tips[35][1], "B.Cu")]
+    u6_12, u6_13 = pad_pts(board, "U6", "12"), pad_pts(board, "U6", "13")
+    mid_on = [(68.0, 21.0, "B.Cu")]
+    _route_direct(board, plan, "RM2_ON", u6_12, u6_13, W_ESCAPE, SIGNAL_LAYERS)
+    _route_direct(board, plan, "RM2_ON", stub35, mid_on, W_ESCAPE,
+                 ["B.Cu", "In2.Cu"])
+    _route_direct(board, plan, "RM2_ON", mid_on, u6_12 + u6_13, W_ESCAPE,
+                 SIGNAL_LAYERS)
+
+    # 4) SWD / RUN / BOOTSEL tail, plus QSPI to the flash (B.Cu-preferred,
+    # In2.Cu fallback since the QFN's south face is congested). All of these
+    # thread the same tight escape fan as USB/RM2 above, hence W_ESCAPE.
+    #
+    # RUN goes first, ahead of SWCLK/SWDIO: its stub (pin 26) sits between
+    # theirs (pins 24/25) on the same south-face escape rank, and routing
+    # SWCLK+SWDIO first was verified to wall RUN's stub into a same-net-only
+    # dead pocket (0.15mm halo found an 11-node island with no path out on
+    # any layer). Going first, RUN still leaves SWCLK/SWDIO routable.
+    #
+    # RUN and BOOTSEL each pass through a 2-pin tactile switch whose two legs
+    # share one pad NUMBER (both physically wired to the same net inside the
+    # switch) but are two distinct copper pads ~6.5mm apart on the board.
+    # pad_pts resolves ("SW18","1") to BOTH points at once; route_chain (and
+    # hn.route generally) only needs ONE point of a multi-point target
+    # reached, so passing them as a single target leaves the other leg with
+    # no copper at all -- a real unconnected pad, not a benign artifact.
+    # Naming each leg's exact coordinate gets copper onto both.
+    hn.log("phase_critical: RUN")
+    stub26 = [(tips[26][0], tips[26][1], "B.Cu")]
+    r8, c9 = pad_pts(board, "R8", "1"), pad_pts(board, "C9", "1")
+    sw18_a, sw18_b = [(7.95, 11.6, "F.Cu")], [(14.45, 11.6, "F.Cu")]
+    _route_direct(board, plan, "RUN", c9, r8, W_ESCAPE, SIGNAL_LAYERS)
+    _route_direct(board, plan, "RUN", stub26, r8 + c9, W_ESCAPE, SIGNAL_LAYERS)
+    _route_direct(board, plan, "RUN", sw18_b, sw18_a, W_ESCAPE, SIGNAL_LAYERS)
+    _route_direct(board, plan, "RUN", stub26 + r8 + c9, sw18_a + sw18_b,
+                 W_ESCAPE, SIGNAL_LAYERS)
+
+    hn.log("phase_critical: SWCLK")
+    route_chain(board, plan, "SWCLK", [("J3", "1")], width=W_ESCAPE)
+    hn.log("phase_critical: SWDIO")
+    route_chain(board, plan, "SWDIO", [("J3", "3")], width=W_ESCAPE)
+
+    hn.log("phase_critical: BOOTSEL")
+    sw19_a, sw19_b = [(17.95, 11.6, "F.Cu")], [(24.45, 11.6, "F.Cu")]
+    r9_1 = pad_pts(board, "R9", "1")
+    _route_direct(board, plan, "BOOTSEL", sw19_a, sw19_b, W_ESCAPE,
+                 SIGNAL_LAYERS)
+    _route_direct(board, plan, "BOOTSEL", sw19_a + sw19_b, r9_1, W_ESCAPE,
+                 SIGNAL_LAYERS)
+
+    # QSPI escape stubs sit in a tight west-to-east row on U1's south face
+    # (pins 51/52/53/54/55/56 at x=66.1..68.1, 0.4mm pitch), inside the same
+    # rectangle Note 4 calls the "USB via pocket" -- USB's F.Cu corridor
+    # (above) and now RM2_CS/RM2_ON's detours already trimmed back most of
+    # the interference. Six signals plus USB still don't all fit through
+    # that row on the FIRST try at W_QSPI: whichever net goes last can get
+    # sealed into a same-net-only pocket right at its own stub, with A*
+    # exhausting its open queue in under 30 nodes -- independent of trace
+    # width or margin, since the ladder alone never rescues it (confirmed
+    # by sweeping both against the real route_chain result). What does
+    # rescue it: an explicit waypoint south of U5 (west-column pads U5.5/
+    # U5.6/U5.7 face north into the row; the east-column pads U5.1/U5.2/
+    # U5.3 that share this problem are one hop further from it), which
+    # walks the hop around the entire contested corridor instead of asking
+    # A* to find that detour on its own from a tiny local pocket. Net order
+    # below (verified empirically) leaves at most one net needing this
+    # rescue; the width/layer ladder still runs first in case a future
+    # edit changes which one that is.
+    qspi_layers = ["B.Cu", "In2.Cu"]
+    qspi_via_south = (55.0, 37.5, "B.Cu")   # clear of U5's own footprint
+    qspi_pins = {"QSPI_SS": 56, "QSPI_SCLK": 52, "QSPI_SD0": 53,
+                 "QSPI_SD1": 55, "QSPI_SD2": 54, "QSPI_SD3": 51}
+
+    def route_qspi(net, *targets):
+        hn.log(f"phase_critical: {net}")
+        if route_chain(board, plan, net, list(targets),
+                       width=W_QSPI, layers=qspi_layers):
+            return
+
+        def clear(t):
+            plan.worklist[:] = [w for w in plan.worklist if w != (net, t)]
+
+        for t in targets:
+            clear(t)
+        for w in (W_ESCAPE, 0.10, 0.06):
+            for layers in (qspi_layers, SIGNAL_LAYERS):
+                if route_chain(board, plan, net, list(targets),
+                              width=w, layers=layers):
+                    return
+                for t in targets:
+                    clear(t)
+        # Last resort: an explicit stub -> waypoint -> pad chain, a
+        # documented deviation per the brief's Note 8 for a chain that
+        # starves past the normal ladder. Uses the U1 stub tip specifically
+        # (not net_points, which would also include the still-bare target
+        # pad -- exactly the pad closest to this waypoint, so a route_chain-
+        # style "everything the net owns" src would connect the waypoint
+        # back to the pad it's trying to reach instead of to the stub).
+        last = targets[-1]
+        pin = qspi_pins[net]
+        stub = [(tips[pin][0], tips[pin][1], "B.Cu")]
+        dst = pad_pts(board, *last)
+        if (_route_direct(board, plan, net, stub, [qspi_via_south], W_QSPI,
+                          qspi_layers)
+                and _route_direct(board, plan, net, [qspi_via_south], dst,
+                                  W_QSPI, qspi_layers)):
+            return
+        clear(last)
+        plan.worklist.append((net, last))
+
+    route_qspi("QSPI_SD0", ("U5", "5"))
+    route_qspi("QSPI_SCLK", ("U5", "6"))
+    route_qspi("QSPI_SD3", ("U5", "7"))
+    route_qspi("QSPI_SS", ("U5", "1"), ("R9", "2"))
+    route_qspi("QSPI_SD2", ("U5", "3"))
+    route_qspi("QSPI_SD1", ("U5", "2"))
+
 if __name__ == "__main__":
     pass
