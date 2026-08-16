@@ -7,6 +7,7 @@ import sys
 import generate_macropad as gm
 import generate_macropad_mini as mini
 import heal_nets as hn
+import route_macropad_mini as rt
 
 FAILURES = []
 
@@ -533,6 +534,49 @@ def test_allowed_layers_via_never_lands_on_in1():
     assert {s[1] for s in segs} <= {"F.Cu", "B.Cu"}, segs
 
 
+# ---------------------------------------------------------- router scaffold
+def test_router_refuses_a_routed_board(tmp_hint="scratch copy"):
+    import shutil, tempfile, os
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "b.kicad_pcb")
+    shutil.copy("smk_macropad_mini/smk_macropad_mini.kicad_pcb", p)
+    b = hn.Board(p)
+    b.append([("GND", "F.Cu", 1.0, 1.0, 2.0, 1.0, 0.25)], [], p)
+    try:
+        rt.load_board(p)
+    except SystemExit:
+        return
+    raise AssertionError("router ran on a board that already has segments")
+
+def test_pad_pts_finds_u1_usb():
+    b = rt.load_board()
+    pts = rt.pad_pts(b, "U1", "47")     # USB_DP
+    assert pts and all(L == "B.Cu" for _, _, L in pts), pts
+
+def test_plan_commit_feeds_obstacles():
+    b = rt.load_board()
+    plan = rt.Plan()
+    plan.commit(b, [("COL0", "In2.Cu", 30.0, 45.0, 40.0, 45.0, 0.25)], [])
+    obs = hn.Obstacles(b, "ROW0")       # a DIFFERENT net
+    assert not obs.clear(35.0, 45.0, "In2.Cu", 0.125), \
+        "committed plan copper is invisible to the next net"
+
+def test_dump_is_deterministic_and_mcp_shaped():
+    b1, b2 = rt.load_board(), rt.load_board()
+    p1, p2 = rt.Plan(), rt.Plan()
+    for p, b in ((p1, b1), (p2, b2)):
+        p.commit(b, [("GND", "B.Cu", 1.0, 2.0, 3.0, 2.0, 0.25)],
+                 [("GND", 2.0, 2.0)])
+    import json
+    assert json.dumps(p1.dump(), sort_keys=True) == \
+           json.dumps(p2.dump(), sort_keys=True)
+    d = p1.dump()
+    s, v = d["segments"][0], d["vias"][0]
+    assert set(s) == {"start_x_mm", "start_y_mm", "end_x_mm", "end_y_mm",
+                      "layer", "width_mm", "net"}
+    assert set(v) == {"x_mm", "y_mm", "diameter_mm", "drill_mm", "net"}
+
+
 TESTS = [
     ("pack_row: eastward", test_pack_row_eastward),
     ("pack_row: westward", test_pack_row_westward),
@@ -587,6 +631,10 @@ TESTS = [
     ("engine: allowed_layers excludes stepping", test_allowed_layers_excludes_in1_from_stepping),
     ("engine: allowed_layers default", test_allowed_layers_default_is_all_four),
     ("engine: allowed_layers via landing", test_allowed_layers_via_never_lands_on_in1),
+    ("router: refuses routed board", test_router_refuses_a_routed_board),
+    ("router: pad_pts", test_pad_pts_finds_u1_usb),
+    ("router: plan commit feeds obstacles", test_plan_commit_feeds_obstacles),
+    ("router: dump deterministic + MCP-shaped", test_dump_is_deterministic_and_mcp_shaped),
 ]
 
 if __name__ == "__main__":
