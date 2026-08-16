@@ -638,8 +638,9 @@ def test_route_chain_connects_two_real_pads():
 
 def test_route_chain_respects_layer_restriction():
     b = rt.load_board(); plan = rt.Plan()
-    rt.route_chain(b, plan, "RM2_DATA", [("R10", "1"), ("R11", "1")],
-                   layers=["F.Cu"])
+    ok = rt.route_chain(b, plan, "RM2_DATA", [("R10", "1"), ("R11", "1")],
+                        layers=["F.Cu"])
+    assert ok and plan.segs and not plan.worklist
     assert {s[1] for s in plan.segs} <= {"F.Cu"}
 
 def test_route_chain_failure_lands_on_worklist():

@@ -169,6 +169,14 @@ def route_chain(board, plan, net, targets, width=None, layers=None,
     skipped, not treated as a failure. A hop that never lands is recorded on
     `plan.worklist` and does not stop the remaining targets from being
     tried -- the chain only reports failure at the end.
+
+    Guarantee, stated exactly: each successful hop connects its target to
+    SOME copper the net already owns -- which includes the net's other,
+    still-unrouted bare pads. A chain can therefore return True while the
+    net remains in more than one electrically-connected island. That is
+    deliberate: single-island connectivity is gate_a's job (components()
+    per net), not this driver's, and chain orderings in the phases are
+    chosen so the tree usually grows from the escape stubs outward.
     """
     if width is None:
         width = W_POWER.get(net, (W_SIG,))[0]
