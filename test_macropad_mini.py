@@ -498,6 +498,40 @@ def test_via_clearance_checked_on_all_layers():
     assert not all(obs.clear(40.0, 45.0, L, hn.VIA_DIA / 2)
                    for L in hn.COPPER), "via barrel ignores inner-layer copper"
 
+def test_allowed_layers_excludes_in1_from_stepping():
+    b = _mini_board()
+    obs = hn.Obstacles(b, "TESTNET")
+    got = hn.route(b, obs, "TESTNET",
+                   [(38.0, 45.0, "F.Cu")], [(38.0, 45.0, "In1.Cu")],
+                   0.25, (35.0, 42.0, 41.0, 48.0),
+                   allowed_layers=["F.Cu", "In2.Cu", "B.Cu"])
+    assert got is None, "route landed on a forbidden layer"
+
+def test_allowed_layers_default_is_all_four():
+    b = _mini_board()
+    obs = hn.Obstacles(b, "TESTNET")
+    got = hn.route(b, obs, "TESTNET",
+                   [(38.0, 45.0, "F.Cu")], [(38.0, 45.0, "B.Cu")],
+                   0.25, (35.0, 42.0, 41.0, 48.0))
+    assert got is not None, "default behaviour changed"
+    segs, vias = got
+    assert vias, "a layer change needs a via"
+
+def test_allowed_layers_via_never_lands_on_in1():
+    b = _mini_board()
+    obs = hn.Obstacles(b, "TESTNET")
+    # (30,45)/(46,45) from the plan sit inside SW6/SW7's socket-housing
+    # keepouts (5.2mm boxes centred on their mounting holes); shifted to the
+    # open strip between them, verified clear on F.Cu and B.Cu.
+    got = hn.route(b, obs, "TESTNET",
+                   [(35.0, 45.0, "F.Cu")], [(43.0, 45.0, "B.Cu")],
+                   0.25, (32.0, 42.0, 46.0, 48.0),
+                   allowed_layers=["F.Cu", "B.Cu"])
+    assert got is not None
+    # the path may only ever exist on the two allowed layers
+    segs, vias = got
+    assert {s[1] for s in segs} <= {"F.Cu", "B.Cu"}, segs
+
 
 TESTS = [
     ("pack_row: eastward", test_pack_row_eastward),
@@ -550,6 +584,9 @@ TESTS = [
     ("check: expected-overlap rule", test_expected_overlap_mini),
     ("engine: NPTH blocks all layers", test_npth_blocks_every_copper_layer),
     ("engine: via clears all layers", test_via_clearance_checked_on_all_layers),
+    ("engine: allowed_layers excludes stepping", test_allowed_layers_excludes_in1_from_stepping),
+    ("engine: allowed_layers default", test_allowed_layers_default_is_all_four),
+    ("engine: allowed_layers via landing", test_allowed_layers_via_never_lands_on_in1),
 ]
 
 if __name__ == "__main__":

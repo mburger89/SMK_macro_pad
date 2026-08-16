@@ -355,14 +355,24 @@ class Obstacles:
 
 
 # ------------------------------------------------------------------ A* -----
-def route(board, obs, net, src, dst, width, bbox, max_nodes=400000):
-    """A* from any point in `src` to any point in `dst`. Returns (segs, vias)."""
+def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
+          allowed_layers=None):
+    """A* from any point in `src` to any point in `dst`. Returns (segs, vias).
+
+    `allowed_layers` restricts which copper layers the path may STEP on and
+    a via may LAND on; via clearance still checks every physical layer,
+    because the barrel drills through all of them. None = all of COPPER.
+    """
+    allowed = set(range(len(COPPER))) if allowed_layers is None \
+        else {COPPER.index(L) for L in allowed_layers}
     halo = width / 2.0
     x0, y0, x1, y1 = bbox
     gx0, gy0 = int(x0 / GRID), int(y0 / GRID)
     gx1, gy1 = int(x1 / GRID), int(y1 / GRID)
 
     def ok(ix, iy, li):
+        if li not in allowed:
+            return False
         x, y = ix * GRID, iy * GRID
         if not (gx0 <= ix <= gx1 and gy0 <= iy <= gy1):
             return False
@@ -371,7 +381,10 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000):
     starts, goals = set(), set()
     for pts, bag in ((src, starts), (dst, goals)):
         for (px, py, pl) in pts:
-            bag.add((int(round(px / GRID)), int(round(py / GRID)), COPPER.index(pl)))
+            li = COPPER.index(pl)
+            if li not in allowed:
+                continue
+            bag.add((int(round(px / GRID)), int(round(py / GRID)), li))
     if not starts or not goals:
         return None
     goal_xy = [(gx * GRID, gy * GRID) for gx, gy, _ in goals]
@@ -411,7 +424,7 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000):
             if ng < best.get((nx, ny, li), 1e18):
                 best[(nx, ny, li)] = ng
                 heapq.heappush(openq, (ng + h(nx, ny), ng, (nx, ny, li), cur))
-        for nl in range(len(COPPER)):
+        for nl in allowed:
             if nl == li or (ix, iy, nl) in came:
                 continue
             # A via must clear foreign copper on EVERY layer it passes.
