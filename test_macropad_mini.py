@@ -6,6 +6,7 @@ No pytest in this repo -- plain asserts, run with `python3 test_macropad_mini.py
 import sys
 import generate_macropad as gm
 import generate_macropad_mini as mini
+import heal_nets as hn
 
 FAILURES = []
 
@@ -474,6 +475,30 @@ def test_expected_overlap_mini():
     mini.BAND_REFS.clear()
 
 
+# ---------------------------------------------------------- routing engine
+def _mini_board():
+    return hn.Board("smk_macropad_mini/smk_macropad_mini.kicad_pcb")
+
+def test_npth_blocks_every_copper_layer():
+    # Key (0,0)'s Ø5.2 centre NPTH is at (10.55, 25.0). A point on In2.Cu
+    # inside that hole must be reported blocked for ANY net.
+    b = _mini_board()
+    obs = hn.Obstacles(b, "COL0")
+    for layer in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"):
+        assert not obs.clear(10.55, 25.0, layer, 0.125), \
+            f"NPTH does not block {layer}"
+
+def test_via_clearance_checked_on_all_layers():
+    # route() must refuse to drop a via whose barrel would clip foreign
+    # copper on ANY layer. Plant a fake In2 track and confirm a via cannot
+    # land on top of it even when routing F.Cu -> B.Cu.
+    b = _mini_board()
+    b.segs.append(("FOREIGN", "In2.Cu", 38.0, 45.0, 42.0, 45.0, 0.25))
+    obs = hn.Obstacles(b, "TESTNET")
+    assert not all(obs.clear(40.0, 45.0, L, hn.VIA_DIA / 2)
+                   for L in hn.COPPER), "via barrel ignores inner-layer copper"
+
+
 TESTS = [
     ("pack_row: eastward", test_pack_row_eastward),
     ("pack_row: westward", test_pack_row_westward),
@@ -523,6 +548,8 @@ TESTS = [
     ("check: on-board rotated over edge", test_on_board_catches_a_rotated_part_over_the_edge),
     ("check: on-board swaps extents", test_on_board_swaps_pad_extents_when_rotated),
     ("check: expected-overlap rule", test_expected_overlap_mini),
+    ("engine: NPTH blocks all layers", test_npth_blocks_every_copper_layer),
+    ("engine: via clears all layers", test_via_clearance_checked_on_all_layers),
 ]
 
 if __name__ == "__main__":

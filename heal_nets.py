@@ -87,7 +87,7 @@ class Board:
         # KiCad 10 writes each gr_rect field on its own tab-indented line, so
         # scan blocks rather than trying to match the whole shape with one regex.
         self.bbox = None
-        for gm in re.finditer(r'\n\t\(gr_rect\b', t):
+        for gm in re.finditer(r'\n[ \t]+\(gr_rect\b', t):
             blk = self._block(t, gm.start() + 1)
             if '"Edge.Cuts"' not in blk:
                 continue
@@ -102,7 +102,7 @@ class Board:
             self.bbox = (0, 0, 300, 300)
 
         # Footprint pads. Footprints are top-level "\t(footprint" blocks.
-        for fm in re.finditer(r'\n\t\(footprint ', t):
+        for fm in re.finditer(r'\n[ \t]+\(footprint ', t):
             blk = self._block(t, fm.start() + 1)
             am = re.search(r'\(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)', blk)
             if not am:
@@ -135,7 +135,7 @@ class Board:
                                   (frot + float(pat.group(3) or 0.0)),
                                   fref, pnm.group(1) if pnm else ""))
         # Tracks and vias (top-level).
-        for sm in re.finditer(r'\n\t\(segment\b', t):
+        for sm in re.finditer(r'\n[ \t]+\(segment\b', t):
             blk = self._block(t, sm.start() + 1)
             st = re.search(r'\(start ([-\d.]+) ([-\d.]+)\)', blk)
             en = re.search(r'\(end ([-\d.]+) ([-\d.]+)\)', blk)
@@ -147,7 +147,7 @@ class Board:
                                   float(st.group(1)), float(st.group(2)),
                                   float(en.group(1)), float(en.group(2)),
                                   float(w.group(1)) if w else DEFAULT_WIDTH))
-        for vm in re.finditer(r'\n\t\(via\b', t):
+        for vm in re.finditer(r'\n[ \t]+\(via\b', t):
             blk = self._block(t, vm.start() + 1)
             at = re.search(r'\(at ([-\d.]+) ([-\d.]+)\)', blk)
             sz = re.search(r'\(size ([\d.]+)\)', blk)
