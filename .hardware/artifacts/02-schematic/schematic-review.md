@@ -183,7 +183,7 @@ KiCad's DRC is the arbiter — the static analyzers disagreed with it in both di
 The `kicad-cli` MCP will run it without the GUI once it's visible to a session:
 
 ```
-kicad_drc(board="~/esp/SMK_marco_pad/smk_macropad/smk_macropad.kicad_pcb",
+kicad_drc(board="~/esp/SMK_macro_pad/smk_macropad/smk_macropad.kicad_pcb",
           schematic_parity=true)
 ```
 
