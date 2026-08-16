@@ -629,6 +629,27 @@ def test_thermal_grid_is_nine_gnd_vias_inside_the_pad():
     assert all(abs(x-65.5) <= 2.2 and abs(y-37.185) <= 2.2 for x, y in g[:9])
 
 
+# ---------------------------------------------------------- chain driver
+def test_route_chain_connects_two_real_pads():
+    b = rt.load_board(); plan = rt.Plan()
+    # R10 pad 1 and R11 pad 1 share RM2_DATA, ~4.5mm apart in the strip
+    ok = rt.route_chain(b, plan, "RM2_DATA", [("R10", "1"), ("R11", "1")])
+    assert ok and plan.segs and not plan.worklist
+
+def test_route_chain_respects_layer_restriction():
+    b = rt.load_board(); plan = rt.Plan()
+    rt.route_chain(b, plan, "RM2_DATA", [("R10", "1"), ("R11", "1")],
+                   layers=["F.Cu"])
+    assert {s[1] for s in plan.segs} <= {"F.Cu"}
+
+def test_route_chain_failure_lands_on_worklist():
+    b = rt.load_board(); plan = rt.Plan()
+    ok = rt.route_chain(b, plan, "RM2_DATA",
+                        [("R10", "1"), (200.0, 200.0, "F.Cu")],
+                        margins=(1.0,))
+    assert not ok and plan.worklist
+
+
 TESTS = [
     ("pack_row: eastward", test_pack_row_eastward),
     ("pack_row: westward", test_pack_row_westward),
@@ -690,6 +711,9 @@ TESTS = [
     ("fanout: 42 stubs two ranks", test_fanout_produces_42_stubs_two_ranks),
     ("fanout: stubs clear neighbours", test_fanout_stub_clears_neighbour_pads),
     ("fanout: thermal grid", test_thermal_grid_is_nine_gnd_vias_inside_the_pad),
+    ("driver: chain connects pads", test_route_chain_connects_two_real_pads),
+    ("driver: layer restriction", test_route_chain_respects_layer_restriction),
+    ("driver: failure -> worklist", test_route_chain_failure_lands_on_worklist),
 ]
 
 if __name__ == "__main__":

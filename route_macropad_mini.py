@@ -6,7 +6,7 @@ for headless runs and tests. See docs/superpowers/specs/2026-08-15-mini-
 routing-design.md. Refuses an already-routed board: the sanctioned re-run
 is regenerate-then-route, and the day this board is hand-edited that
 refusal is what protects the edits."""
-import json, sys
+import json, math, sys
 import heal_nets as hn
 
 BOARD_PATH = "smk_macropad_mini/smk_macropad_mini.kicad_pcb"
@@ -115,6 +115,104 @@ def escape_fanout(board, plan):
     plan.commit(board, [], vias)
 
     return tips
+
+def net_points(board, plan, net):
+    """Every (x, y, layer) point the net already owns: its pads (all of them,
+    on every layer each pad occupies -- a bare, not-yet-routed pad still
+    counts, since it is a legal place for a route to start or end), plus the
+    endpoints of any of the net's segments already committed to `plan`, plus
+    `plan`'s vias for this net on every SIGNAL_LAYERS layer (a via's barrel
+    lands on all copper, but In1 is the GND plane -- routing may not
+    continue there, so it is left out).
+    """
+    pts = []
+    for p in board.pads:
+        if p[0] == net:
+            for L in sorted(p[1]):
+                pts.append((p[2], p[3], L))
+    for n, L, x1, y1, x2, y2, w in plan.segs:
+        if n == net:
+            pts.append((x1, y1, L))
+            pts.append((x2, y2, L))
+    for n, x, y in plan.vias:
+        if n == net:
+            for L in SIGNAL_LAYERS:
+                pts.append((x, y, L))
+    return pts
+
+def _target_points(board, target):
+    """A target is either a raw (x, y, layer) waypoint -- a 3-tuple whose
+    third element is a string -- or a (ref, pad) pair of strings, resolved
+    to that pad's centre on every layer it occupies."""
+    if len(target) == 3 and isinstance(target[2], str):
+        x, y, L = target
+        return [(float(x), float(y), L)]
+    ref, pad = target
+    return pad_pts(board, ref, pad)
+
+def _already_connected(src, dst):
+    """True if every dst point sits within 0.05mm, on the same layer, of
+    some point the net already owns -- i.e. this hop needs no new copper."""
+    return all(any(dl == sl and math.hypot(dx - sx, dy - sy) <= 0.05
+                   for sx, sy, sl in src)
+               for dx, dy, dl in dst)
+
+def route_chain(board, plan, net, targets, width=None, layers=None,
+                 margins=(6.0, 12.0, 24.0)):
+    """Route `net` through `targets` in order, each hop reaching from
+    everything the net owns so far to the next target, widening the search
+    box (and, for power nets, necking down the trace width) until one
+    combination lands or the ladders are exhausted.
+
+    A target already reached by prior copper (this chain's own routing, or
+    another pad of the net sitting right where a previous hop landed) is
+    skipped, not treated as a failure. A hop that never lands is recorded on
+    `plan.worklist` and does not stop the remaining targets from being
+    tried -- the chain only reports failure at the end.
+    """
+    if width is None:
+        width = W_POWER.get(net, (W_SIG,))[0]
+    if layers is None:
+        layers = SIGNAL_LAYERS
+    widths = [width] + (list(W_POWER[net][1:]) if net in W_POWER else [])
+
+    all_ok = True
+    for target in targets:
+        dst = _target_points(board, target)
+        # Everything the net owns, minus this target's own (still bare)
+        # pad points -- otherwise a pad would look "already connected" to
+        # itself and every hop would degenerate into a zero-length no-op.
+        dst_set = set(dst)
+        src = [p for p in net_points(board, plan, net) if p not in dst_set]
+
+        if dst and _already_connected(src, dst):
+            continue
+
+        obs = hn.Obstacles(board, net)   # rebuilt fresh -- prior commits moved the world
+        landed = False
+        for w in widths:
+            for margin in margins:
+                pts = src + dst
+                if not pts:
+                    continue
+                xs = [p[0] for p in pts]
+                ys = [p[1] for p in pts]
+                bx0, by0, bx1, by1 = board.bbox
+                bbox = (max(bx0, min(xs) - margin), max(by0, min(ys) - margin),
+                        min(bx1, max(xs) + margin), min(by1, max(ys) + margin))
+                r = hn.route(board, obs, net, src, dst, w, bbox,
+                             allowed_layers=layers)
+                if r is not None:
+                    segs, vias = r
+                    plan.commit(board, segs, vias)
+                    landed = True
+                    break
+            if landed:
+                break
+        if not landed:
+            plan.worklist.append((net, target))
+            all_ok = False
+    return all_ok
 
 if __name__ == "__main__":
     pass
