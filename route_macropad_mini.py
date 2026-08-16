@@ -494,12 +494,27 @@ def phase_critical(board, plan, tips):
         clear(last)
         plan.worklist.append((net, last))
 
+    # QSPI_SD1 goes first, via an explicit east-In2 bypass chain: routed
+    # after the others, its stub gets sealed into a same-net pocket by the
+    # west corridor they consume (see note above). (70.9, 33.0) is a via
+    # site clear on every copper layer on the stub-only state, before any
+    # QSPI net has routed -- confirmed directly against the board.
+    hn.log("phase_critical: QSPI_SD1")
+    route_chain(board, plan, "QSPI_SD1", [(70.9, 33.0, "In2.Cu"), ("U5", "2")],
+                layers=["B.Cu", "In2.Cu"])
+
     route_qspi("QSPI_SD0", ("U5", "5"))
     route_qspi("QSPI_SCLK", ("U5", "6"))
-    route_qspi("QSPI_SD3", ("U5", "7"))
+
+    # QSPI_SD3 is the corridor's sixth net -- the B.Cu west corridor holds
+    # only five, so like SD1 it goes around on In2 via the east corridor.
+    # Proven from the worst-case committed state: 3 vias, no starvation.
+    hn.log("phase_critical: QSPI_SD3")
+    route_chain(board, plan, "QSPI_SD3", [(70.9, 36.5, "In2.Cu"), ("U5", "7")],
+                layers=["B.Cu", "In2.Cu"])
+
     route_qspi("QSPI_SS", ("U5", "1"), ("R9", "2"))
     route_qspi("QSPI_SD2", ("U5", "3"))
-    route_qspi("QSPI_SD1", ("U5", "2"))
 
 if __name__ == "__main__":
     pass
