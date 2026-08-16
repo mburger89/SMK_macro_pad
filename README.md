@@ -436,3 +436,30 @@ the main board already carries, for the same reason.
   git could silently drift from the original.
 - Datasheets for the RP2040/RM2/etc. are not duplicated here — see
   `~/esp/SMK_Keyboard/datasheets/` for the same parts' reference PDFs.
+
+## License
+
+MIT — see [LICENSE](LICENSE). That covers this project's own work: the
+generator scripts, the tests, the docs, and the KiCad projects they emit.
+
+Two things it does not cover, because they aren't mine to license:
+
+- **`smk_macropad/3dmodels/`** — vendor and third-party 3D models (Gateron
+  switch and socket, USB-C receptacle, JST-SH, slide switch), vendored here
+  so the 3D viewer works. Each carries whatever terms its author released it
+  under.
+- **Footprints and symbols derived from KiCad's stock libraries.** Several
+  `kbd.pretty/` footprints are transcriptions or mirrors of upstream KiCad
+  library parts, which ship under the KiCad Library License — CC-BY-SA 4.0
+  with an explicit exception permitting use in any design without imposing a
+  licence on that design.
+
+Note that MIT is a software licence, and most of what is here genuinely is
+software: a Python program that happens to emit board files. If you want to
+reuse the *board* rather than the generator, a hardware licence such as
+CERN-OHL-P is the conventional fit — open an issue and I will consider
+dual-licensing.
+
+And the obvious one, restated because this is hardware: the MIT warranty
+disclaimer is not boilerplate here. This design has never been fabricated.
+See "Verification status" above before you spend money on it.
