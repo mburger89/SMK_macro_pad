@@ -667,6 +667,18 @@ def test_phase_critical_closes_its_nets():
     assert not [v for v in plan.vias if v[0] in ("XIN", "XOUT")]
 
 
+def test_power_and_matrix_close():
+    b = rt.load_board(); plan = rt.Plan()
+    tips = rt.escape_fanout(b, plan)
+    rt.phase_critical(b, plan, tips)
+    rt.phase_power(b, plan, tips)
+    rt.phase_matrix(b, plan, tips)
+    assert not plan.worklist, plan.worklist
+    # power ran wide: at least one VBUS segment at 1.0 and one +3V3 at 0.6
+    assert any(s[0] == "VBUS" and s[6] == 1.0 for s in plan.segs)
+    assert any(s[0] == "+3V3" and s[6] == 0.6 for s in plan.segs)
+
+
 TESTS = [
     ("pack_row: eastward", test_pack_row_eastward),
     ("pack_row: westward", test_pack_row_westward),
@@ -732,6 +744,7 @@ TESTS = [
     ("driver: layer restriction", test_route_chain_respects_layer_restriction),
     ("driver: failure -> worklist", test_route_chain_failure_lands_on_worklist),
     ("phase: critical closes its nets", test_phase_critical_closes_its_nets),
+    ("phase: power and matrix close", test_power_and_matrix_close),
 ]
 
 if __name__ == "__main__":
