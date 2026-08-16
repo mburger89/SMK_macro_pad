@@ -116,7 +116,7 @@ class Board:
                 pat = re.search(r'\(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)', pblk)
                 sz = re.search(r'\(size ([\d.]+) ([\d.]+)\)', pblk)
                 ly = re.search(r'\(layers ([^)]*)\)', pblk)
-                nt = re.search(r'\(net "([^"]*)"\)', pblk)
+                nt = re.search(r'\(net\s+(?:\d+\s+)?"([^"]*)"\)', pblk)
                 if not (pat and sz):
                     continue
                 dx, dy = self._rot(float(pat.group(1)), float(pat.group(2)), -frot)
@@ -141,7 +141,7 @@ class Board:
             en = re.search(r'\(end ([-\d.]+) ([-\d.]+)\)', blk)
             w = re.search(r'\(width ([\d.]+)\)', blk)
             ly = re.search(r'\(layer "([^"]+)"\)', blk)
-            nt = re.search(r'\(net "([^"]*)"\)', blk)
+            nt = re.search(r'\(net\s+(?:\d+\s+)?"([^"]*)"\)', blk)
             if st and en and ly:
                 self.segs.append((nt.group(1) if nt else "", ly.group(1),
                                   float(st.group(1)), float(st.group(2)),
@@ -151,7 +151,7 @@ class Board:
             blk = self._block(t, vm.start() + 1)
             at = re.search(r'\(at ([-\d.]+) ([-\d.]+)\)', blk)
             sz = re.search(r'\(size ([\d.]+)\)', blk)
-            nt = re.search(r'\(net "([^"]*)"\)', blk)
+            nt = re.search(r'\(net\s+(?:\d+\s+)?"([^"]*)"\)', blk)
             if at:
                 self.vias.append((nt.group(1) if nt else "",
                                   float(at.group(1)), float(at.group(2)),

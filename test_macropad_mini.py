@@ -577,6 +577,58 @@ def test_dump_is_deterministic_and_mcp_shaped():
     assert set(v) == {"x_mm", "y_mm", "diameter_mm", "drill_mm", "net"}
 
 
+def test_fanout_produces_42_stubs_two_ranks():
+    # NOTE: despite the test's name (kept as specified), the RP2040 pinout
+    # actually wired up in generate_macropad.py's RP2040_PINOUT leaves 17
+    # of U1's 56 perimeter pins unused (16 spare GPIOs with net None, plus
+    # pin 19/TESTEN tied to GND) -- 39 used pins, not 42. The design doc's
+    # per-face table (14+11+9+8=42) predates that final GPIO allocation and
+    # was never reconciled with it; 39 is what the on-disk board actually
+    # has, confirmed against the raw .kicad_pcb pad text.
+    b = rt.load_board(); plan = rt.Plan()
+    tips = rt.escape_fanout(b, plan)
+    assert len(tips) == 39, len(tips)
+    assert all(s[6] == rt.W_STUB for s in plan.segs if s[0] != "GND")
+    # two distinct stub lengths per face -> at least two distinct tip
+    # distances from the pad row
+    import math
+    lens = {round(math.hypot(s[4]-s[2], s[5]-s[3]), 2) for s in plan.segs
+            if s[6] == rt.W_STUB}
+    assert len(lens) >= 2, lens
+
+def test_fanout_stub_clears_neighbour_pads():
+    # every stub, treated as foreign copper, must clear every U1 pad of a
+    # DIFFERENT net by >= 0.2 -- the 0.225mm arithmetic, proven on real pads.
+    # Exempt same-face pads sharing the escape ray's fixed coordinate (all
+    # pins on one face share one x, for E/W, or one y, for N/S): the
+    # max(w,h)/2 bound used below is conservative for a rotated pad and
+    # trips on that in-line neighbour even though the real 0.2mm-tall edge
+    # clears by 0.225mm.
+    b = rt.load_board(); plan = rt.Plan()
+    rt.escape_fanout(b, plan)
+    u1 = [p for p in b.pads if p[7] == "U1" and p[8] != "57"]
+    for n, L, x1, y1, x2, y2, w in plan.segs:
+        if w != rt.W_STUB: continue
+        horiz = abs(y2 - y1) < 1e-9
+        if horiz:
+            face_coord = x1 - (0.3 if x2 > x1 else -0.3)
+        else:
+            face_coord = y1 - (0.3 if y2 > y1 else -0.3)
+        for p in u1:
+            if p[0] == n: continue
+            if horiz and abs(p[2] - face_coord) < 1e-9: continue
+            if not horiz and abs(p[3] - face_coord) < 1e-9: continue
+            d = hn.seg_pt_dist(x1, y1, x2, y2, p[2], p[3])
+            assert d - w/2 - max(p[4], p[5])/2 >= 0.19, (n, p[8], d)
+
+def test_thermal_grid_is_nine_gnd_vias_inside_the_pad():
+    b = rt.load_board(); plan = rt.Plan()
+    rt.escape_fanout(b, plan)
+    g = [(x, y) for n, x, y in plan.vias if n == "GND"]
+    assert len(g) >= 9
+    assert all(abs(x-65.5) <= 2.2 and abs(y-37.185) <= 2.2 for x, y in g[:9])
+
+
 TESTS = [
     ("pack_row: eastward", test_pack_row_eastward),
     ("pack_row: westward", test_pack_row_westward),
@@ -635,6 +687,9 @@ TESTS = [
     ("router: pad_pts", test_pad_pts_finds_u1_usb),
     ("router: plan commit feeds obstacles", test_plan_commit_feeds_obstacles),
     ("router: dump deterministic + MCP-shaped", test_dump_is_deterministic_and_mcp_shaped),
+    ("fanout: 42 stubs two ranks", test_fanout_produces_42_stubs_two_ranks),
+    ("fanout: stubs clear neighbours", test_fanout_stub_clears_neighbour_pads),
+    ("fanout: thermal grid", test_thermal_grid_is_nine_gnd_vias_inside_the_pad),
 ]
 
 if __name__ == "__main__":

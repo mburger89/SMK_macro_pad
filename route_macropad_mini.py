@@ -52,5 +52,69 @@ class Plan:
         with open(path, "w") as f:
             json.dump(self.dump(), f, indent=1, sort_keys=True)
 
+# U1 (RP2040, QFN-56) is on B.Cu, mirrored, at this centre.
+U1_CENTER = (65.5, 37.185)
+STUB_LEN = (0.4, 0.8)          # rank 0, rank 1 -- keeps adjacent 0.6mm vias apart
+PAD_TIP_OFFSET = 0.3           # pad centre -> outer tip, along the face normal
+THERMAL_STEP = 1.2             # 3x3 GND via grid inside the 5x5mm thermal pad
+
+def escape_fanout(board, plan):
+    """Commit radial escape stubs for every used U1 pin plus the thermal via
+    grid. Returns {pin_number: (tip_x, tip_y)} for the pins that got a stub.
+
+    Face is derived from each pad's own coordinates (dominant axis off the
+    package centre) -- never hardcoded -- so the back-side mirror baked into
+    the pad positions is honoured automatically. Rank alternates 0/1 by a
+    pin's position in its face's own sorted list (by the coordinate running
+    along that face), independent of which pins are actually used, so two
+    physically adjacent escapes are never both the short rank.
+    """
+    cx, cy = U1_CENTER
+    NORMAL = {"E": (1, 0), "W": (-1, 0), "N": (0, -1), "S": (0, 1)}
+
+    faces = {"E": [], "W": [], "N": [], "S": []}
+    for p in board.pads:
+        if p[7] != "U1" or p[8] in ("", "57"):
+            continue
+        _net, _layers, x, y = p[0], p[1], p[2], p[3]
+        dx, dy = x - cx, y - cy
+        if abs(dx) > abs(dy):
+            face = "E" if dx > 0 else "W"
+        else:
+            face = "S" if dy > 0 else "N"
+        faces[face].append(p)
+
+    # Sort each face by the coordinate running ALONG that face (y for E/W,
+    # x for N/S) so rank is a deterministic function of physical position.
+    for face in ("E", "W"):
+        faces[face].sort(key=lambda p: p[3])
+    for face in ("N", "S"):
+        faces[face].sort(key=lambda p: p[2])
+
+    tips, segs = {}, []
+    for face, plist in faces.items():
+        nx, ny = NORMAL[face]
+        for rank, p in enumerate(plist):
+            net, _layers, x, y = p[0], p[1], p[2], p[3]
+            pin = int(p[8])
+            if not net or net == "GND":
+                continue          # unused, or pin 19/TESTEN -- plane feeds it
+            tx0 = x + nx * PAD_TIP_OFFSET
+            ty0 = y + ny * PAD_TIP_OFFSET
+            length = STUB_LEN[rank % 2]
+            tx1 = tx0 + nx * length
+            ty1 = ty0 + ny * length
+            segs.append((net, "B.Cu", tx0, ty0, tx1, ty1, W_STUB))
+            tips[pin] = (tx1, ty1)
+
+    plan.commit(board, segs, [])
+
+    vias = [("GND", cx + dx, cy + dy)
+            for dx in (-THERMAL_STEP, 0, THERMAL_STEP)
+            for dy in (-THERMAL_STEP, 0, THERMAL_STEP)]
+    plan.commit(board, [], vias)
+
+    return tips
+
 if __name__ == "__main__":
     pass
