@@ -232,14 +232,19 @@ def usb_skew(plan):
 
 W_ESCAPE = 0.15    # trace width for anything that has to thread the QFN's
                     # 0.4mm-pitch escape fan -- W_SIG (0.25) locks up there
-W_QSPI = 0.08       # QSPI's escape stubs sit in the same tight row PLUS the
-                    # USB dive corridor overlaps it (Note 4's "USB via
-                    # pocket" and the QSPI escape row are the same
-                    # rectangle) -- even W_ESCAPE is too wide for six
-                    # signals plus USB to coexist there; verified this is a
-                    # via-clearance (not search-radius) limit: neither a
-                    # bigger margins tuple nor F.Cu as a third layer changes
-                    # the outcome, only trace width does
+W_QSPI = 0.15       # Same as W_STUB/W_ESCAPE. QSPI's escape stubs sit in the
+                    # same tight row PLUS the USB dive corridor overlaps it
+                    # (Note 4's "USB via pocket" and the QSPI escape row are
+                    # the same rectangle) -- an earlier version of this file
+                    # necked QSPI down to 0.08mm to make six signals plus USB
+                    # coexist there, but 0.08mm is below both JLCPCB's
+                    # 0.09mm absolute floor and this board's own
+                    # min_track_width (0.09mm) -- fabrication-blocking, not
+                    # just a DRC nag. At the legal 0.15mm + 0.2mm clearance,
+                    # the west B.Cu corridor only has room for ~3 of the six
+                    # QSPI nets; the rest (QSPI_SD1, QSPI_SD3, and whichever
+                    # others starve) are routed around via explicit In2.Cu
+                    # bypass chains below instead of necking under the floor.
 
 def _route_direct(board, plan, net, src, dst, width, layers,
                    margins=(6.0, 12.0, 24.0)):
@@ -438,22 +443,24 @@ def phase_critical(board, plan, tips):
     # (pins 51/52/53/54/55/56 at x=66.1..68.1, 0.4mm pitch), inside the same
     # rectangle Note 4 calls the "USB via pocket" -- USB's F.Cu corridor
     # (above) and now RM2_CS/RM2_ON's detours already trimmed back most of
-    # the interference. Six signals plus USB still don't all fit through
-    # that row on the FIRST try at W_QSPI: whichever net goes last can get
-    # sealed into a same-net-only pocket right at its own stub, with A*
-    # exhausting its open queue in under 30 nodes -- independent of trace
-    # width or margin, since the ladder alone never rescues it (confirmed
-    # by sweeping both against the real route_chain result). What does
-    # rescue it: an explicit waypoint south of U5 (west-column pads U5.5/
-    # U5.6/U5.7 face north into the row; the east-column pads U5.1/U5.2/
-    # U5.3 that share this problem are one hop further from it), which
-    # walks the hop around the entire contested corridor instead of asking
-    # A* to find that detour on its own from a tiny local pocket. Net order
-    # below (verified empirically) leaves at most one net needing this
-    # rescue; the width/layer ladder still runs first in case a future
-    # edit changes which one that is.
+    # the interference. At legal trace width (W_QSPI = 0.15mm + 0.2mm
+    # clearance -- see W_QSPI's comment for why this can no longer neck
+    # narrower), the west B.Cu corridor only has physical room for TWO of
+    # the six QSPI nets; whichever others go through it get sealed into a
+    # same-net-only pocket right at their own stub, with A* exhausting its
+    # open queue in a few dozen nodes -- independent of width or margin,
+    # confirmed by sweeping both against the real route_chain result.
+    #
+    # The other four (QSPI_SD1, QSPI_SD2, QSPI_SD3, QSPI_SCLK) go around via
+    # an explicit east-In2.Cu bypass chain instead, each to its own via site
+    # confirmed clear of every copper layer on the stub-only state, before
+    # any QSPI net has routed. They must run FIRST/early, in the exact order
+    # below, so each site is still clear when its net reaches it and the
+    # west corridor is left with only SD0 and SS by the time those route
+    # (verified empirically: SD2 before SD1 before SD3 before SCLK is load-
+    # bearing -- e.g. SD1-before-SD2 seals SD2's own site, and dropping
+    # SCLK's bypass starves whichever west-corridor net is routed last).
     qspi_layers = ["B.Cu", "In2.Cu"]
-    qspi_via_south = (55.0, 37.5, "B.Cu")   # clear of U5's own footprint
     qspi_pins = {"QSPI_SS": 56, "QSPI_SCLK": 52, "QSPI_SD0": 53,
                  "QSPI_SD1": 55, "QSPI_SD2": 54, "QSPI_SD3": 51}
 
@@ -468,53 +475,40 @@ def phase_critical(board, plan, tips):
 
         for t in targets:
             clear(t)
-        for w in (W_ESCAPE, 0.10, 0.06):
-            for layers in (qspi_layers, SIGNAL_LAYERS):
-                if route_chain(board, plan, net, list(targets),
-                              width=w, layers=layers):
-                    return
-                for t in targets:
-                    clear(t)
-        # Last resort: an explicit stub -> waypoint -> pad chain, a
-        # documented deviation per the brief's Note 8 for a chain that
-        # starves past the normal ladder. Uses the U1 stub tip specifically
-        # (not net_points, which would also include the still-bare target
-        # pad -- exactly the pad closest to this waypoint, so a route_chain-
-        # style "everything the net owns" src would connect the waypoint
-        # back to the pad it's trying to reach instead of to the stub).
-        last = targets[-1]
-        pin = qspi_pins[net]
-        stub = [(tips[pin][0], tips[pin][1], "B.Cu")]
-        dst = pad_pts(board, *last)
-        if (_route_direct(board, plan, net, stub, [qspi_via_south], W_QSPI,
-                          qspi_layers)
-                and _route_direct(board, plan, net, [qspi_via_south], dst,
-                                  W_QSPI, qspi_layers)):
+        # Layer-only ladder -- W_QSPI is already the legal floor (0.15mm),
+        # so there is no lower width left to neck down to. A net that still
+        # doesn't fit through the west corridor at legal width and either
+        # layer set needs an explicit In2.Cu bypass chain instead (see the
+        # four bypasses below); a prior version of this function papered
+        # over that with a stub->waypoint->pad fallback at sub-floor width
+        # that also mismatched its own worklist bookkeeping on partial
+        # failure -- removed rather than fixed, since the explicit bypass
+        # chains are simpler and honest about what's actually happening.
+        if route_chain(board, plan, net, list(targets),
+                       width=W_QSPI, layers=SIGNAL_LAYERS):
             return
-        clear(last)
-        plan.worklist.append((net, last))
+        for t in targets:
+            clear(t)
+        plan.worklist.append((net, targets[-1]))
 
-    # QSPI_SD1 goes first, via an explicit east-In2 bypass chain: routed
-    # after the others, its stub gets sealed into a same-net pocket by the
-    # west corridor they consume (see note above). (70.9, 33.0) is a via
-    # site clear on every copper layer on the stub-only state, before any
-    # QSPI net has routed -- confirmed directly against the board.
+    hn.log("phase_critical: QSPI_SD2")
+    route_chain(board, plan, "QSPI_SD2", [(69.9, 33.3, "In2.Cu"), ("U5", "3")],
+                layers=qspi_layers)
+
     hn.log("phase_critical: QSPI_SD1")
     route_chain(board, plan, "QSPI_SD1", [(70.9, 33.0, "In2.Cu"), ("U5", "2")],
-                layers=["B.Cu", "In2.Cu"])
+                layers=qspi_layers)
 
-    route_qspi("QSPI_SD0", ("U5", "5"))
-    route_qspi("QSPI_SCLK", ("U5", "6"))
-
-    # QSPI_SD3 is the corridor's sixth net -- the B.Cu west corridor holds
-    # only five, so like SD1 it goes around on In2 via the east corridor.
-    # Proven from the worst-case committed state: 3 vias, no starvation.
     hn.log("phase_critical: QSPI_SD3")
     route_chain(board, plan, "QSPI_SD3", [(70.9, 36.5, "In2.Cu"), ("U5", "7")],
-                layers=["B.Cu", "In2.Cu"])
+                layers=qspi_layers)
 
+    hn.log("phase_critical: QSPI_SCLK")
+    route_chain(board, plan, "QSPI_SCLK", [(70.9, 37.5, "In2.Cu"), ("U5", "6")],
+                layers=qspi_layers)
+
+    route_qspi("QSPI_SD0", ("U5", "5"))
     route_qspi("QSPI_SS", ("U5", "1"), ("R9", "2"))
-    route_qspi("QSPI_SD2", ("U5", "3"))
 
 if __name__ == "__main__":
     pass

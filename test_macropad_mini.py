@@ -658,6 +658,9 @@ def test_phase_critical_closes_its_nets():
     rt.phase_critical(b, plan, tips)
     assert not plan.worklist, plan.worklist
     assert rt.usb_skew(plan) <= 0.5, rt.usb_skew(plan)
+    # no segment is narrower than the board's/JLCPCB's 0.09mm legal floor --
+    # regression net for the QSPI necked-below-floor bug
+    assert min(s[6] for s in plan.segs) >= 0.09, "sub-floor track width"
     # crystal never left B.Cu and never used a via
     xt = [s for s in plan.segs if s[0] in ("XIN", "XOUT")]
     assert xt and all(s[1] == "B.Cu" for s in xt)
