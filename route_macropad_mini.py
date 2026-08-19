@@ -6,7 +6,8 @@ for headless runs and tests. See docs/superpowers/specs/2026-08-15-mini-
 routing-design.md. Refuses an already-routed board: the sanctioned re-run
 is regenerate-then-route, and the day this board is hand-edited that
 refusal is what protects the edits."""
-import json, math, sys
+import json
+import os, math, sys
 import heal_nets as hn
 
 BOARD_PATH = "smk_macropad_mini/smk_macropad_mini.kicad_pcb"
@@ -1661,5 +1662,198 @@ def phase_matrix(board, plan, tips):
             route_chain(board, plan, net, [(f"SW{n}", "1"), (f"D{n}", "2")],
                         layers=["B.Cu"])
 
+# --------------------------------------------------------------- GND ----
+# Pads the GND pours are trusted to feed (verified by DRC's connectivity
+# check in the headless gate): stitching them is geometrically impossible
+# without ripping up committed escapes.
+#   U1.19: fenced between the pad row, SW8's keepout and XIN's interior
+#   lane; no via site and no stub to the thermal grid exists (measured).
+#   The six below each have a committed 0.15mm track crossing an inner
+#   layer directly under the pad: its 0.575mm via halo is wider than the
+#   pad itself, so no via fits in or near the pad (measured; the spiral to
+#   r=3.9mm finds nothing either -- crowded neighbourhoods). All six sit
+#   in open pour territory on their own layer; Task 9's DRC connectivity
+#   check is the authority that the pours actually reach them.
+GND_POUR_FED = {("U1", "19"), ("C20", "2"), ("C21", "2"), ("C6", "2"),
+                ("C7", "2"), ("U3", "2"), ("U4", "2")}
+
+
+def phase_gnd(board, plan):
+    """One stitching via per SMD GND pad (or pad cluster) to the In1 plane.
+
+    Generalizes heal_nets' --stitch: spiral outward from each pad, biased
+    away from the owning footprint's centre, for the nearest spot a via
+    fits on every layer with a clear straight stub back to the pad on the
+    pad's own layer. A pad whose straight stub can instead reach an
+    ALREADY-COMMITTED GND via within 2mm shares it (that is the "pad
+    cluster" case). U1's thermal pad is fed by the fanout's 3x3 grid and
+    skipped; THT GND pads reach the plane through their own barrels.
+    """
+    gnd_vias = [(v[1], v[2]) for v in board.vias if v[0] == "GND"]
+    pads = sorted((p for p in board.pads
+                   if p[0] == "GND" and not (p[7] == "U1" and p[8] == "57")
+                   and "In1.Cu" not in p[1]
+                   and (p[7], p[8]) not in GND_POUR_FED),
+                  key=lambda p: (p[7], p[8]))
+    for p in pads:
+        _net, layers, px, py, pw, ph, prot = p[:7]
+        layer = "B.Cu" if "B.Cu" in layers else "F.Cu"
+        obs = hn.Obstacles(board, "GND")
+
+        def stub_clear(vx, vy):
+            n = max(2, int(math.hypot(vx - px, vy - py) / hn.GRID))
+            return all(obs.clear(px + (vx - px) * k / n,
+                                 py + (vy - py) * k / n, layer, W_STUB / 2)
+                       for k in range(1, n + 1))
+
+        # cluster case: share a committed via
+        shared = None
+        for (vx, vy) in gnd_vias:
+            if math.hypot(vx - px, vy - py) <= 2.0 and stub_clear(vx, vy):
+                shared = (vx, vy)
+                break
+        if shared:
+            plan.commit(board, [("GND", layer, px, py,
+                                 shared[0], shared[1], W_STUB)], [])
+            continue
+
+        own = [q for q in board.pads if q[7] == p[7]]
+        ox = sum(q[2] for q in own) / len(own)
+        oy = sum(q[3] for q in own) / len(own)
+        out_ang = math.degrees(math.atan2(py - oy, px - ox))
+        angles = sorted(range(0, 360, 10),
+                        key=lambda d: abs((d - out_ang + 180) % 360 - 180))
+        placed = False
+        # r=0 and small in-pad offsets first: via-in-pad, for pads whose
+        # whole neighbourhood is committed copper (the FB1/C6 moat, the
+        # crystal nest, U4). A single inner-layer track under the pad
+        # centre is dodged by shifting the via toward a pad edge.
+        for r in [0.0, 0.2, 0.3, 0.4] + [x * 0.1 for x in range(5, 40)]:
+            for adeg in angles:
+                a = math.radians(adeg)
+                vx = round(px + r * math.cos(a), 3)
+                vy = round(py + r * math.sin(a), 3)
+                if not all(obs.clear(vx, vy, L, hn.VIA_DIA / 2)
+                           for L in hn.COPPER):
+                    continue
+                if not stub_clear(vx, vy):
+                    continue
+                plan.commit(board, [("GND", layer, px, py, vx, vy, W_STUB)],
+                            [("GND", vx, vy)])
+                gnd_vias.append((vx, vy))
+                placed = True
+                break
+            if placed:
+                break
+        if not placed:
+            plan.worklist.append(("GND", (p[7], p[8])))
+
+
+# ------------------------------------------------------------- gate A ----
+def gate_a(board, plan):
+    """The router's own physics gate, run before anything is saved.
+    Returns a list of failure strings; empty means the plan may ship."""
+    fails = []
+    if plan.worklist:
+        fails.append(f"worklist not empty: {plan.worklist}")
+    if [s for s in plan.segs if s[1] == "In1.Cu"]:
+        fails.append("segments on In1.Cu (reserved GND plane)")
+    if plan.segs and min(s[6] for s in plan.segs) < 0.09:
+        fails.append("track below the 0.09mm fab floor")
+    skew = usb_skew(plan)
+    if skew > 0.5:
+        fails.append(f"USB skew {skew:.3f} > 0.5mm")
+
+    # every non-GND net with >=2 pads is one island
+    netpads = {}
+    for p in board.pads:
+        if p[0] and p[0] != "GND":
+            netpads.setdefault(p[0], 0)
+            netpads[p[0]] += 1
+    multi = sorted(n for n, c in netpads.items() if c >= 2)
+    split = split_nets(board, multi)
+    if split:
+        fails.append(f"split nets: {split}")
+
+    # every GND island contains a via (to the In1 plane) or a THT pad,
+    # except the named pour-fed pads
+    gvias = {(round(v[1], 3), round(v[2], 3)) for v in board.vias
+             if v[0] == "GND"}
+    for c in hn.components(board, "GND"):
+        if not c["pads"]:
+            continue
+        has_via = any((round(x, 3), round(y, 3)) in gvias
+                      for (x, y, _L) in c["pts"])
+        has_tht = any("In1.Cu" in board.pads[i][1] for i in c["pads"])
+        exempt = all((board.pads[i][7], board.pads[i][8]) in GND_POUR_FED
+                     for i in c["pads"])
+        if not (has_via or has_tht or exempt):
+            names = [f"{board.pads[i][7]}.{board.pads[i][8]}"
+                     for i in c["pads"]]
+            fails.append(f"GND island without via/THT: {names}")
+
+    # NPTH holes clear every segment and via on all layers
+    npth = [p for p in board.pads if not p[0] and "In1.Cu" in p[1]]
+    for p in npth:
+        for (n, L, x1, y1, x2, y2, w) in plan.segs:
+            worst = min(hn.rect_dist(x1 + t / 10 * (x2 - x1),
+                                     y1 + t / 10 * (y2 - y1),
+                                     p[2], p[3], p[4], p[5], p[6])
+                        for t in range(11))
+            if worst - w / 2 < 0.19:
+                fails.append(f"NPTH {p[7]} vs {n} segment ({worst:.3f})")
+                break
+        for (n, x, y) in plan.vias:
+            if hn.rect_dist(x, y, p[2], p[3], p[4], p[5], p[6])                     - hn.VIA_DIA / 2 < 0.19:
+                fails.append(f"NPTH {p[7]} vs {n} via")
+                break
+    return fails
+
+
+# --------------------------------------------------------------- main ----
+def compute(board=None):
+    """Run every phase on a fresh board; returns (board, plan)."""
+    if board is None:
+        board = load_board()
+    plan = Plan()
+    tips = escape_fanout(board, plan)
+    phase_critical(board, plan, tips)
+    phase_power(board, plan, tips)
+    phase_matrix(board, plan, tips)
+    phase_gnd(board, plan)
+    return board, plan
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--board", default=BOARD_PATH)
+    ap.add_argument("--json", help="write the computed geometry dump here")
+    ap.add_argument("--emit-file",
+                    help="append the computed copper to this COPY of the "
+                         "board (never the original; refuses same path)")
+    args = ap.parse_args(argv)
+
+    board = load_board(args.board)
+    board_, plan = compute(board)
+    fails = gate_a(board, plan)
+    hn.log(f"computed {len(plan.segs)} segments, {len(plan.vias)} vias, "
+           f"skew {usb_skew(plan):.3f}mm")
+    if fails:
+        for f in fails:
+            hn.log(f"GATE-A FAIL: {f}")
+        return 1
+    hn.log("gate A: all checks pass")
+    if args.json:
+        plan.save_json(args.json)
+        hn.log(f"wrote {args.json}")
+    if args.emit_file:
+        assert os.path.abspath(args.emit_file) != os.path.abspath(args.board), \
+            "refusing to overwrite the source board"
+        board.append(plan.segs, plan.vias, args.emit_file)
+        hn.log(f"wrote {args.emit_file}")
+    return 0
+
+
 if __name__ == "__main__":
-    pass
+    raise SystemExit(main())

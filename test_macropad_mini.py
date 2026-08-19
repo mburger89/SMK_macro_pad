@@ -704,6 +704,23 @@ def test_power_and_matrix_close():
     assert rt.usb_skew(plan) <= 0.5, rt.usb_skew(plan)
 
 
+
+def test_gate_a_green_and_deterministic():
+    # the full pipeline (fanout, critical, power, matrix, GND stitching)
+    # passes the router's own physics gate, and running it twice yields a
+    # byte-identical geometry dump (no RNG, sorted iteration everywhere)
+    import json as _json
+    b1, p1 = rt.compute()
+    fails = rt.gate_a(b1, p1)
+    assert not fails, fails
+    # GND stitching happened at scale: one via per SMD GND pad or cluster
+    gnd_vias = [v for v in p1.vias if v[0] == "GND"]
+    assert len(gnd_vias) >= 40, len(gnd_vias)
+    b2, p2 = rt.compute()
+    assert (_json.dumps(p1.dump(), sort_keys=True)
+            == _json.dumps(p2.dump(), sort_keys=True)), "non-deterministic"
+
+
 TESTS = [
     ("pack_row: eastward", test_pack_row_eastward),
     ("pack_row: westward", test_pack_row_westward),
@@ -770,6 +787,7 @@ TESTS = [
     ("driver: failure -> worklist", test_route_chain_failure_lands_on_worklist),
     ("phase: critical closes its nets", test_phase_critical_closes_its_nets),
     ("phase: power and matrix close", test_power_and_matrix_close),
+    ("gate A: green + deterministic", test_gate_a_green_and_deterministic),
 ]
 
 if __name__ == "__main__":
