@@ -1940,7 +1940,7 @@
     (pad "54" smd rect (at 1.8 -3.65) (size 0.2 0.6) (layers "B.Cu" "B.Paste" "B.Mask") (net 27 "QSPI_SD2") (uuid "8c165757-feea-5c32-a00c-f6ec0d5a7d34"))
     (pad "55" smd rect (at 2.2 -3.65) (size 0.2 0.6) (layers "B.Cu" "B.Paste" "B.Mask") (net 26 "QSPI_SD1") (uuid "62854be4-9073-594b-bdbc-600cb07eb5ca"))
     (pad "56" smd rect (at 2.6 -3.65) (size 0.2 0.6) (layers "B.Cu" "B.Paste" "B.Mask") (net 24 "QSPI_SS") (uuid "024c909f-a252-52a8-abda-9067eadd8d55"))
-    (pad "57" smd rect (at 0 0) (size 5 5) (layers "B.Cu" "B.Paste" "B.Mask") (net 1 "GND") (zone_connect 2) (uuid "59939862-8dfe-593c-9257-3dc94495b0de"))
+    (pad "57" smd rect (at 0 0) (size 3.2 3.2) (layers "B.Cu" "B.Paste" "B.Mask") (net 1 "GND") (zone_connect 2) (uuid "59939862-8dfe-593c-9257-3dc94495b0de"))
     (fp_rect (start -3.5 -3.5) (end 3.5 3.5) (stroke (width 0.1) (type solid)) (fill none) (layer "B.Fab") (uuid "96cafd0b-0941-5ec9-8d27-75fc7264396e"))
     (fp_rect (start -4.2 -4.2) (end 4.2 4.2) (stroke (width 0.05) (type solid)) (fill none) (layer "B.CrtYd") (uuid "130b0e60-a9dc-56e0-bd11-da0f07c9b845"))
     (fp_line (start 3.9 -3.9) (end 3.2 -3.9) (stroke (width 0.15) (type solid)) (layer "B.SilkS") (uuid "4d068e48-e009-5db8-aafe-f4bda80aab34"))

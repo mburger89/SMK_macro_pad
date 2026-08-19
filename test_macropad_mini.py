@@ -588,7 +588,12 @@ def test_fanout_produces_42_stubs_two_ranks():
     b = rt.load_board(); plan = rt.Plan()
     tips = rt.escape_fanout(b, plan)
     assert len(tips) == 39, len(tips)
-    assert all(s[6] == rt.W_STUB for s in plan.segs if s[0] != "GND")
+    # every fanout segment is either a plain W_STUB stub/lane or one of the
+    # 0.10mm interior/apron lanes (SOUTH_ESCAPE) -- nothing below the
+    # 0.09mm floor, nothing above stub width except nothing
+    ws = {s[6] for s in plan.segs if s[0] != "GND"}
+    assert ws <= {rt.W_STUB, 0.10, 0.09}, ws
+    assert min(ws) >= 0.09, ws
     # two distinct stub lengths per face -> at least two distinct tip
     # distances from the pad row
     import math
@@ -607,19 +612,18 @@ def test_fanout_stub_clears_neighbour_pads():
     b = rt.load_board(); plan = rt.Plan()
     rt.escape_fanout(b, plan)
     u1 = [p for p in b.pads if p[7] == "U1" and p[8] != "57"]
+    # exact rotated-rect clearance, sampled along each committed segment:
+    # every fanout segment clears every U1 pad of a DIFFERENT net by the
+    # 0.2mm netclass clearance (0.19 allows float fuzz)
     for n, L, x1, y1, x2, y2, w in plan.segs:
-        if w != rt.W_STUB: continue
-        horiz = abs(y2 - y1) < 1e-9
-        if horiz:
-            face_coord = x1 - (0.3 if x2 > x1 else -0.3)
-        else:
-            face_coord = y1 - (0.3 if y2 > y1 else -0.3)
         for p in u1:
-            if p[0] == n: continue
-            if horiz and abs(p[2] - face_coord) < 1e-9: continue
-            if not horiz and abs(p[3] - face_coord) < 1e-9: continue
-            d = hn.seg_pt_dist(x1, y1, x2, y2, p[2], p[3])
-            assert d - w/2 - max(p[4], p[5])/2 >= 0.19, (n, p[8], d)
+            if p[0] == n or L not in p[1]:
+                continue
+            worst = min(hn.rect_dist(x1 + t / 20 * (x2 - x1),
+                                     y1 + t / 20 * (y2 - y1),
+                                     p[2], p[3], p[4], p[5], p[6])
+                        for t in range(21))
+            assert worst - w / 2 >= 0.19, (n, p[8], worst)
 
 def test_thermal_grid_is_nine_gnd_vias_inside_the_pad():
     b = rt.load_board(); plan = rt.Plan()
@@ -658,6 +662,16 @@ def test_phase_critical_closes_its_nets():
     rt.phase_critical(b, plan, tips)
     assert not plan.worklist, plan.worklist
     assert rt.usb_skew(plan) <= 0.5, rt.usb_skew(plan)
+    # THE honest gate: every routed net is one electrically-connected
+    # island (route_chain's weak guarantee cannot vouch for this; the tree
+    # at 146b32b had six critical nets silently split at the U1 pin)
+    crit = ["XIN", "XOUT", "USB_DP", "USB_DM", "RM2_SCLK", "RM2_DATA",
+            "RM2_DOUT", "RM2_NIRQ", "RM2_CS", "RM2_ON", "RUN", "SWCLK",
+            "SWDIO", "BOOTSEL", "QSPI_SD0", "QSPI_SD1", "QSPI_SD2",
+            "QSPI_SD3", "QSPI_SCLK", "QSPI_SS"]
+    # (CC1/CC2 are deliberately partial here -- their stubs/lane/via are
+    # committed by critical, the hauls run in phase_power, gated there.)
+    assert not rt.split_nets(b, crit), rt.split_nets(b, crit)
     # no segment is narrower than the board's/JLCPCB's 0.09mm legal floor --
     # regression net for the QSPI necked-below-floor bug
     assert min(s[6] for s in plan.segs) >= 0.09, "sub-floor track width"
@@ -677,6 +691,17 @@ def test_power_and_matrix_close():
     # power ran wide: at least one VBUS segment at 1.0 and one +3V3 at 0.6
     assert any(s[0] == "VBUS" and s[6] == 1.0 for s in plan.segs)
     assert any(s[0] == "+3V3" and s[6] == 0.6 for s in plan.segs)
+    # the honest gates over the whole tree: every routed net one island,
+    # nothing under the fab floor, In1.Cu untouched, USB still matched
+    nets = (["VBUS", "VSYS", "BAT+", "+3V3", "DVDD", "ADC_AVDD", "VREG_VIN",
+             "EN_LDO", "VBAT_SENSE", "PROG", "STAT", "LED_A", "LED2_A",
+             "STATUS_LED", "CC1", "CC2"]
+            + [f"ROW{r}" for r in range(4)] + [f"COL{c}" for c in range(4)]
+            + [f"N_R{r}C{c}" for r in range(4) for c in range(4)])
+    assert not rt.split_nets(b, nets), rt.split_nets(b, nets)
+    assert min(s[6] for s in plan.segs) >= 0.09
+    assert not [s for s in plan.segs if s[1] == "In1.Cu"]
+    assert rt.usb_skew(plan) <= 0.5, rt.usb_skew(plan)
 
 
 TESTS = [

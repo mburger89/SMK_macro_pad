@@ -832,7 +832,12 @@ def build_pcb():
     u1x, u1y = 65.50, sum(BANDS["B1"]) / 2
     rp_net = {n: netname for (n, _label, netname) in gm.RP2040_PINOUT}
     rp_net[57] = "GND"
-    u1_fp = gm.fp_rp2040("U1", u1x, u1y, gm.U("sym", "U1"), rp_net, side="B")
+    # ep=3.2 per the RP2040 datasheet land pattern. The main board's 5.0
+    # oversize would pinch U1's interior escape corridors to 0.85mm here
+    # (U1 sits between key holes on the mini), provably stranding the
+    # crystal and +3V3 pins on the south face -- routing ledger, round 5.
+    u1_fp = gm.fp_rp2040("U1", u1x, u1y, gm.U("sym", "U1"), rp_net, side="B",
+                         ep=3.2)
     fps.append(u1_fp)
     # U1 is the one part whose COURTYARD does not fit a band: 8.4mm against
     # the band's 8.23. Its real extents do. The QFN body is 7x7 and its

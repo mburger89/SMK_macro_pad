@@ -565,7 +565,7 @@ def fp_hole(ref, x, y):
     return s + "\n".join(b) + "\n  )\n"
 
 # ---- RP2040 (QFN-56, 7x7mm, 0.4mm pitch) -----------------------------------
-def fp_rp2040(ref, x, y, path_uuid, pinnet, side="F"):
+def fp_rp2040(ref, x, y, path_uuid, pinnet, side="F", ep=5.0):
     s = fp_header("kbd:RP2040_QFN56", ref, "RP2040", x, y, 0,
                   layer="B.Cu" if side == "B" else "F.Cu",
                   ref_at=(0, -4.5), path_uuid=path_uuid, val_at=(0, 4.8))
@@ -594,7 +594,13 @@ def fp_rp2040(ref, x, y, path_uuid, pinnet, side="F"):
         b.append(pad(pin, "smd", "rect", _sx(side, ox), -edge, pad_w, pad_len,
                      lay, pinnet.get(pin)))
         pin += 1
-    b.append(pad(57, "smd", "rect", 0, 0, 5.0, 5.0,
+    # The exposed pad is parameterised because the RP2040 datasheet land
+    # pattern uses 3.2 x 3.2mm; the main board shipped with 5.0 (kept as
+    # the default so its regeneration stays byte-identical), but on the
+    # mini the 5.0 oversize pinches the QFN's interior escape corridors to
+    # 0.85mm (two tracks at 0.2 clearance) and provably strands three
+    # south-face pins -- see the mini routing ledger, round 5.
+    b.append(pad(57, "smd", "rect", 0, 0, ep, ep,
                  lay, pinnet.get(57), extra=" (zone_connect 2)"))
     b.append(fprect(-3.5, -3.5, 3.5, 3.5, _sl(side, "F.Fab")))
     b.append(fprect(-4.2, -4.2, 4.2, 4.2, _sl(side, "F.CrtYd"), 0.05))
