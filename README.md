@@ -340,11 +340,13 @@ into the clear bands between the key rows. Design notes:
 It imports `generate_macropad.py` rather than forking it, so a fix to a
 footprint builder reaches both boards.
 
-Its own DRC run (2026-08-15, `--refill-zones` so the GND pours are actually
-filled before clearance is judged — a fresh board declares its zones without
-filled-polygon data, and skipping this flag judges clearance against empty
-pours) found 134 violations, 143 unconnected pads, and 60 schematic-parity
-notes. As with the main board, none of that is a real defect:
+Its own DRC run as generated — before routing; see the routing section
+below for the routed state (2026-08-15, `--refill-zones` so the GND pours
+are actually filled before clearance is judged — a fresh board declares its
+zones without filled-polygon data, and skipping this flag judges clearance
+against empty pours) found 134 violations, 143 unconnected pads, and 60
+schematic-parity notes. As with the main board, none of that is a real
+defect:
 
 | Count | Type | Assessment |
 |---|---|---|
@@ -415,6 +417,49 @@ by `check_hole_clearance()`.
   board is measured, same caveat as the main board's antenna-keepout entry
   above, but sharper here since the trade was made knowingly against RF
   rather than incidentally.
+
+### Routing the mini
+
+`route_macropad_mini.py` routes the whole mini board from source — run it,
+get copper. It extends `heal_nets.py`'s A* engine with a plan of phases:
+an escape fanout for the RP2040 (every used pin gets a committed stub, and
+contested corridors — the USB dives, the DVDD/VREG links, all six
+southbound matrix escapes — are *reserved by construction*, not left to
+the search), then the critical nets (crystal, USB differential pair at
+0.265mm skew, QSPI, the RM2 control lines), the power tree at proper
+widths (VBUS 1.0mm, +3V3 0.6mm), the key matrix, and finally GND stitching
+into the pours. Layer discipline is fixed: F.Cu signal + GND pour, In1.Cu
+**solid GND plane with zero routed segments**, In2.Cu signal, B.Cu signal
++ GND pour.
+
+The router never touches the board file in place. It computes, self-checks
+(gate A: full connectivity per net from its own geometry, NPTH/courtyard
+clearances), and emits to a *copy* (`--emit-file`) or a JSON dump
+(`--json`). The run is deterministic — two computes produce byte-identical
+dumps (5179 segments, 257 vias).
+
+The external authority is `kicad-cli pcb drc --refill-zones` with the
+project's rules (min track 0.09, hole clearance 0.2, edge 0.3 — the JLCPCB
+4-layer limits above). Routed state: **zero copper violations** (clearance,
+track width, hole clearance, hole-to-hole, edge) and **one unconnected
+item, waived and documented**: U1 pad 19, the RP2040's only perimeter GND
+pin, is walled in by its own pad row, a switch keepout and the crystal's
+forced corridor; the die still grounds through the exposed pad's 3×3 via
+grid, and the GND net is otherwise fully stitched. Remaining warning
+classes are the pre-existing baselines (library-mismatch, courtyard,
+silkscreen) plus a handful of dangling-copper warnings from deliberately
+reserved-but-unused corridor tails and vias — spare capacity the
+by-construction guarantees were built on, left in place on purpose.
+
+Getting to zero copper violations was mostly *engine* work, not routing
+work: DRC surfaced five bugs in the shared A* engine (diagonal corner-cut
+steps, missing board-edge clearance, a pad-rotation parser bug that
+modelled every 90°-rotated footprint 0.2mm thinner than reality, illegal
+seed-cell snapping, and same-path via pairs closer than hole-to-hole) and
+one in the generator — the In1.Cu GND plane zone was never emitted at all,
+and its pads connect solid rather than by thermal spokes because the
+spokes starve in the connector region. All are fixed at the root, so the
+main board's healer inherits the corrections.
 
 **Do not run "Update Footprints from Library" on the mini board.** Most of
 its parts are placed on B.Cu by mirroring a front-side library footprint,

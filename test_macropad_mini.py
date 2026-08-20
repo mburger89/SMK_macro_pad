@@ -588,11 +588,12 @@ def test_fanout_produces_42_stubs_two_ranks():
     b = rt.load_board(); plan = rt.Plan()
     tips = rt.escape_fanout(b, plan)
     assert len(tips) == 39, len(tips)
-    # every fanout segment is either a plain W_STUB stub/lane or one of the
-    # 0.10mm interior/apron lanes (SOUTH_ESCAPE) -- nothing below the
-    # 0.09mm floor, nothing above stub width except nothing
+    # every fanout segment is a plain W_STUB stub/lane, one of the 0.10mm
+    # interior/apron lanes (SOUTH_ESCAPE), or a W_SIG reserved matrix-column
+    # corridor (COL0-COL3 southbound reservations) -- nothing below the
+    # 0.09mm floor, nothing above signal width
     ws = {s[6] for s in plan.segs if s[0] != "GND"}
-    assert ws <= {rt.W_STUB, 0.10, 0.09}, ws
+    assert ws <= {rt.W_STUB, rt.W_SIG, 0.10, 0.09}, ws
     assert min(ws) >= 0.09, ws
     # two distinct stub lengths per face -> at least two distinct tip
     # distances from the pad row
