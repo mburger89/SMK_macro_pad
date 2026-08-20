@@ -980,10 +980,20 @@ def build_pcb():
     # north edge; only 0.5mm of board falls inside it. The base board spends
     # 18.5 x 14.5mm on a keepout zone -- this variant spends none, which is a
     # meaningful part of how it got smaller.
+    # In1.Cu carries the SOLID GND plane the whole routing plan leans on
+    # (every stitch via, the thermal grid, the pour-fed pads). Round 6:
+    # it was missing entirely -- the stack note said "plane" but no zone
+    # was ever emitted, so every GND via connected two pours and no
+    # plane. Solid fill, no thermal spokes (it is a plane, not a pour).
     zones = ""
-    for layer in ("F.Cu", "B.Cu"):
+    for layer in ("F.Cu", "B.Cu", "In1.Cu"):
+        # The In1 plane connects pads SOLID (thermal spokes starve in the
+        # crowded connector region -- J1's shield was left floating); the
+        # outer pours keep thermal relief for solderability.
+        conn = "(connect_pads yes (clearance 0.5))" if layer == "In1.Cu" \
+            else "(connect_pads (clearance 0.5))"
         zones += f'''  (zone (net {gm.NETI["GND"]}) (net_name "GND") (layer "{layer}") (uuid "{gm.NU("zone", layer)}") (hatch edge 0.5)
-    (connect_pads (clearance 0.5))
+    {conn}
     (min_thickness 0.25) (filled_areas_thickness no)
     (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5))
     (polygon (pts (xy {b["x1"]} {b["y1"]}) (xy {b["x2"]} {b["y1"]}) (xy {b["x2"]} {b["y2"]}) (xy {b["x1"]} {b["y2"]})))
