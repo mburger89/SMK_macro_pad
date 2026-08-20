@@ -49,6 +49,7 @@ COPPER = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
 # Track width is deliberately taken from the net's existing copper instead
 # (see width_for) so healed links match what is already there.
 CLEARANCE = 0.2
+EDGE_CLEAR = 0.3    # copper to board outline (JLCPCB: >= 0.2, 0.3 safe)
 VIA_DIA, VIA_DRILL = 0.6, 0.3
 VIA_COST = 12.0          # in grid steps -- discourages gratuitous layer changes
 DEFAULT_WIDTH = 0.15
@@ -129,10 +130,15 @@ class Board:
                         if f'"{L}"' in raw:
                             layers.add(L)
                 pnm = re.match(r'\(pad\s+"([^"]*)"', pblk)
+                # A pad's angle in the file is ABSOLUTE (the footprint's
+                # rotation is already folded in); adding frot again
+                # double-counts it and swaps w/h for every pad of a
+                # 90/270-rotated footprint (round 6: all 16 diode pads
+                # were 0.2mm thinner than reality, 10 real DRC hits).
                 self.pads.append((nt.group(1) if nt else "", layers,
                                   fx + dx, fy + dy,
                                   float(sz.group(1)), float(sz.group(2)),
-                                  (frot + float(pat.group(3) or 0.0)),
+                                  float(pat.group(3) or 0.0),
                                   fref, pnm.group(1) if pnm else ""))
         # Tracks and vias (top-level).
         for sm in re.finditer(r'\n[ \t]+\(segment\b', t):
@@ -305,13 +311,25 @@ class Obstacles:
         # Spatial bucketing keeps the per-point query cheap.
         self.cell = 2.0
         self.grid = defaultdict(list)
+        # Insertion must cover every cell the obstacle can influence: its
+        # own half-extent, plus CLEARANCE, plus the largest query halo the
+        # router ever uses (a 1.0mm power track's half-width). A query
+        # then only needs its own cell. The previous radii under-covered
+        # by up to a full cell -- vias were inserted into ONE cell -- and
+        # queries near a cell boundary missed obstacles just across it
+        # (measured on the mini board: 144 hairline clearance violations
+        # and 15 track-via shorts, every one a neighbouring-cell miss).
+        reach = CLEARANCE + 0.5 + 0.05
         for s in self.segs:
-            for c in self._cells_seg(s[2], s[3], s[4], s[5]):
+            for c in self._cells_seg(s[2], s[3], s[4], s[5],
+                                     s[6] / 2 + reach):
                 self.grid[c].append(("s", s))
         for v in self.vias:
-            self.grid[self._cell(v[1], v[2])].append(("v", v))
+            for c in self._cells_box(v[1], v[2], v[3] / 2 + reach):
+                self.grid[c].append(("v", v))
         for p in self.pads:
-            for c in self._cells_box(p[2], p[3], math.hypot(p[4], p[5]) / 2 + 1.0):
+            for c in self._cells_box(p[2], p[3],
+                                     math.hypot(p[4], p[5]) / 2 + reach):
                 self.grid[c].append(("p", p))
 
     def _cell(self, x, y):
@@ -324,12 +342,12 @@ class Obstacles:
                 out.add((gx, gy))
         return out
 
-    def _cells_seg(self, x1, y1, x2, y2):
+    def _cells_seg(self, x1, y1, x2, y2, r):
         out = set()
         n = max(1, int(math.hypot(x2 - x1, y2 - y1) / self.cell) + 1)
         for i in range(n + 1):
             t = i / n
-            out |= self._cells_box(x1 + t * (x2 - x1), y1 + t * (y2 - y1), 1.0)
+            out |= self._cells_box(x1 + t * (x2 - x1), y1 + t * (y2 - y1), r)
         return out
 
     def clear(self, x, y, layer, halo):
@@ -363,18 +381,32 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
     a via may LAND on; via clearance still checks every physical layer,
     because the barrel drills through all of them. None = all of COPPER.
     """
+    own_vias = [(v[1], v[2]) for v in board.vias if v[0] == net]
     allowed = set(range(len(COPPER))) if allowed_layers is None \
         else {COPPER.index(L) for L in allowed_layers}
     halo = width / 2.0
     x0, y0, x1, y1 = bbox
     gx0, gy0 = int(x0 / GRID), int(y0 / GRID)
     gx1, gy1 = int(x1 / GRID), int(y1 / GRID)
+    # Copper must keep EDGE_CLEAR off the board outline; the search bbox
+    # only clamps to the outline itself, so tracks (and via barrels, which
+    # stick out further when halo < VIA_DIA/2) get their own inset.
+    ebx0, eby0 = board.bbox[0] + EDGE_CLEAR + halo, \
+        board.bbox[1] + EDGE_CLEAR + halo
+    ebx1, eby1 = board.bbox[2] - EDGE_CLEAR - halo, \
+        board.bbox[3] - EDGE_CLEAR - halo
+    vbx0, vby0 = board.bbox[0] + EDGE_CLEAR + VIA_DIA / 2, \
+        board.bbox[1] + EDGE_CLEAR + VIA_DIA / 2
+    vbx1, vby1 = board.bbox[2] - EDGE_CLEAR - VIA_DIA / 2, \
+        board.bbox[3] - EDGE_CLEAR - VIA_DIA / 2
 
     def ok(ix, iy, li):
         if li not in allowed:
             return False
         x, y = ix * GRID, iy * GRID
         if not (gx0 <= ix <= gx1 and gy0 <= iy <= gy1):
+            return False
+        if not (ebx0 <= x <= ebx1 and eby0 <= y <= eby1):
             return False
         return obs.clear(x, y, COPPER[li], halo)
 
@@ -384,7 +416,22 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
             li = COPPER.index(pl)
             if li not in allowed:
                 continue
-            bag.add((int(round(px / GRID)), int(round(py / GRID)), li))
+            # Grid-snapping can move an off-grid point INTO an obstacle's
+            # clearance ring (measured: a stub tip 0.575mm from a via
+            # snapped to 0.566 and, start cells being exempt, emitted an
+            # illegal connector). Prefer a legal cell among the snap and
+            # its neighbours; keep the raw snap only if none is legal
+            # (tips in tight-but-legal fanout geometry still work).
+            cx, cy = int(round(px / GRID)), int(round(py / GRID))
+            cands = [(cx, cy), (cx + 1, cy), (cx - 1, cy),
+                     (cx, cy + 1), (cx, cy - 1)]
+            legal = [c for c in cands
+                     if math.hypot(c[0] * GRID - px, c[1] * GRID - py)
+                     <= GRID and ok(c[0], c[1], li)]
+            if legal:
+                bag.add((legal[0][0], legal[0][1], li))
+            else:
+                bag.add((cx, cy, li))
     if not starts or not goals:
         return None
     goal_xy = [(gx * GRID, gy * GRID) for gx, gy, _ in goals]
@@ -420,6 +467,18 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
             nx, ny = ix + dx, iy + dy
             if (nx, ny, li) in came or not ok(nx, ny, li):
                 continue
+            # A diagonal step's 45-degree segment cuts the corner of any
+            # obstacle that both endpoint checks clear (measured: DRC
+            # clearance misses up to 0.075mm against pad corners). Allow
+            # it only when both orthogonal neighbours are clear too, AND
+            # the segment midpoint itself (the four node checks still
+            # admit ~0.01mm undercuts against via barrels -- measured).
+            if dx and dy:
+                if not (ok(ix + dx, iy, li) and ok(ix, iy + dy, li)):
+                    continue
+                if not obs.clear((ix + dx / 2) * GRID,
+                                 (iy + dy / 2) * GRID, COPPER[li], halo):
+                    continue
             ng = g + c
             if ng < best.get((nx, ny, li), 1e18):
                 best[(nx, ny, li)] = ng
@@ -427,9 +486,19 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
         for nl in allowed:
             if nl == li or (ix, iy, nl) in came:
                 continue
+            if not (vbx0 <= ix * GRID <= vbx1 and
+                    vby0 <= iy * GRID <= vby1):
+                continue
             # A via must clear foreign copper on EVERY layer it passes.
             if not all(obs.clear(ix * GRID, iy * GRID, COPPER[k], VIA_DIA / 2)
                        for k in range(len(COPPER))):
+                continue
+            # ...and keep hole-to-hole distance from the net's OWN vias too
+            # (same-net barrels may touch, but drills must stay 0.25mm
+            # apart; without this the router stacks a second via next to --
+            # or exactly on -- an earlier one of the same net).
+            if any(math.hypot(vx - ix * GRID, vy - iy * GRID) < 0.6
+                   for vx, vy in own_vias):
                 continue
             ng = g + VIA_COST
             if ng < best.get((ix, iy, nl), 1e18):
