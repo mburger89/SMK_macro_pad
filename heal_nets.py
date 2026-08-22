@@ -380,6 +380,10 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
     `allowed_layers` restricts which copper layers the path may STEP on and
     a via may LAND on; via clearance still checks every physical layer,
     because the barrel drills through all of them. None = all of COPPER.
+
+    The path comes back on the grid, staircase and all. Straightening is a
+    separate, later step (`straighten`) -- doing it here would let an early
+    net cut a corner through a channel a later net still needs.
     """
     own_vias = [(v[1], v[2]) for v in board.vias if v[0] == net]
     allowed = set(range(len(COPPER))) if allowed_layers is None \
@@ -538,6 +542,69 @@ def _flush(run, segs, net, width):
         return
     segs.append((net, COPPER[a[2]], a[0] * GRID, a[1] * GRID,
                  b[0] * GRID, b[1] * GRID, width))
+
+
+def chord_clear(obs, layer, width, x1, y1, x2, y2, step=GRID / 4, bbox=None):
+    """True when the straight chord keeps `width/2` off all foreign copper.
+
+    Sampling at GRID/4 leaves gaps under 1um between the sample discs -- an
+    order below the clearances being judged.
+
+    `bbox` is the board outline. obs knows nothing about it, and a chord is
+    free to bulge towards an edge that the polyline it replaces kept away
+    from -- so both ends are required to sit inside the EDGE_CLEAR inset,
+    which (the inset being a rectangle, and rectangles being convex) puts
+    the whole chord inside it too. Grid-routed points are already inside by
+    construction; hand-placed escape geometry is not checked anywhere else.
+    """
+    if bbox is not None:
+        m = EDGE_CLEAR + width / 2.0
+        if not (bbox[0] + m <= min(x1, x2) and max(x1, x2) <= bbox[2] - m
+                and bbox[1] + m <= min(y1, y2) and max(y1, y2) <= bbox[3] - m):
+            return False
+    n = max(2, int(math.hypot(x2 - x1, y2 - y1) / step))
+    for i in range(n + 1):
+        t = i / n
+        if not obs.clear(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t,
+                         layer, width / 2.0):
+            return False
+    return True
+
+
+def straighten(pts, reach):
+    """Line-of-sight simplification: keep the corners the geometry needs.
+
+    `pts` is a polyline; `reach(a, b)` says whether the straight chord from
+    point a to point b is legal. Returns the subset of `pts` that survives,
+    first and last always included.
+
+    A* walks a 0.1mm grid in eight directions, so any line that is not
+    exactly 0/45/90/135 degrees arrives as an alternating staircase. Pulling
+    the string tight removes it: from each anchor take the farthest point
+    still reachable by a legal chord, keep that one, carry on from it.
+
+    The far end is found by doubling and then bisecting, which assumes a
+    chord that is blocked stays blocked as it grows -- not true in general.
+    A miss costs one extra corner and nothing else: every chord that
+    survives has been checked, so the result is never illegal.
+    """
+    if len(pts) < 3:
+        return list(pts)
+    out, i = [pts[0]], 0
+    while i < len(pts) - 1:
+        far, j = i + 1, i + 2
+        while j < len(pts) and reach(pts[i], pts[j]):
+            far, j = j, i + 2 * (j - i)
+        lo, hi = far, min(len(pts) - 1, j)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if reach(pts[i], pts[mid]):
+                lo = mid
+            else:
+                hi = mid - 1
+        out.append(pts[lo])
+        i = lo
+    return out
 
 
 def width_for(board, net):

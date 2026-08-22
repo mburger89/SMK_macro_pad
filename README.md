@@ -439,7 +439,32 @@ The router never touches the board file in place. It computes, self-checks
 (gate A: full connectivity per net from its own geometry, NPTH/courtyard
 clearances), and emits to a *copy* (`--emit-file`) or a JSON dump
 (`--json`). The run is deterministic — two computes produce byte-identical
-dumps (5179 segments, 257 vias).
+dumps (1536 segments, 257 vias).
+
+**Straightening.** The A* walks a 0.1mm grid in eight directions, so every
+line that is not exactly 0/45/90/135° arrived as an alternating staircase —
+70% of the segments, and a few percent of length that bought nothing.
+`phase_smooth` pulls each chain straight afterwards, taking the longest
+chords that still clear everything: 5179 → 1536 segments, 3350 → 3257mm of
+copper, at whatever angle the geometry allows.
+
+It runs *after* every net is routed, and that ordering is the whole design.
+Straightening inside the search cuts corners through channels later nets
+still need — tried that way first, ADC_AVDD's only route closed and the
+phase asserted. As a post-pass no routing decision can change. Two things
+are then enforced rather than hoped for. Points that carry something —
+chain ends, junctions across the whole net, layer or width changes, points
+inside one of the net's own pads, points within 0.15mm of one of its vias —
+are pinned and cannot be straightened away. And each net's island partition
+is recomputed after straightening; if it changed at all, that net is
+reverted whole and keeps its staircase. Both rules were written against
+real failures: the first version split 17 nets and orphaned four GND stitch
+vias, because a pad joins a net only where an *endpoint* lands inside it
+(`hn.components`), not wherever copper happens to cross it.
+
+`USB_DM`/`USB_DP` are excluded by name. Their detours were swept to land at
+0.265mm skew, so the length of that copper is the design; straightening
+shortens the two legs unequally and took the skew to 2.068mm.
 
 That copper is now **in the committed board**. The path it took, and the
 one to repeat: compute to a scratch copy (`--emit-file`), check that copy
@@ -464,6 +489,17 @@ classes are the pre-existing baselines (library-mismatch, courtyard,
 silkscreen) plus a handful of dangling-copper warnings from deliberately
 reserved-but-unused corridor tails and vias — spare capacity the
 by-construction guarantees were built on, left in place on purpose.
+
+Straightening moved that warning tail around a little, all of it in the
+right direction except one: starved thermals 8 → 4, dangling tracks 5 → 4,
+dangling vias unchanged at 3, and **one new `copper_sliver` warning on
+In2.Cu**. That one is the cost of free-angle chords — two near-parallel
+same-net runs that the grid used to keep a whole step apart can now close
+to a hair — and KiCad reports it without a location. It is advisory, not a
+clearance failure, and the board still reports zero copper violations.
+Deduplicating the 31 exactly-retraced segments the retry ladders leave
+behind does *not* clear it (tried; it trades the sliver for an extra
+dangling end), so it stands as an accepted warning.
 
 Getting to zero copper violations was mostly *engine* work, not routing
 work: DRC surfaced five bugs in the shared A* engine (diagonal corner-cut

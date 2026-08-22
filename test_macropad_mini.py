@@ -520,6 +520,59 @@ def test_via_clearance_checked_on_all_layers():
     assert not all(obs.clear(40.0, 45.0, L, hn.VIA_DIA / 2)
                    for L in hn.COPPER), "via barrel ignores inner-layer copper"
 
+def test_straighten_keeps_only_the_corners_it_needs():
+    # Pure geometry: a staircase between two points collapses to one chord
+    # when everything is reachable, and survives intact when nothing is.
+    stair = [(0.0, 0.0)]
+    for i in range(20):
+        stair.append((stair[-1][0] + 0.1, stair[-1][1]))
+        stair.append((stair[-1][0], stair[-1][1] + 0.1))
+    assert hn.straighten(stair, lambda a, b: True) == [stair[0], stair[-1]]
+    near = hn.straighten(stair, lambda a, b: abs(a[0] - b[0])
+                         + abs(a[1] - b[1]) < 0.15)
+    assert near == stair, "nothing reachable, yet points were dropped"
+
+def test_chord_clear_sees_what_a_point_check_would_miss():
+    # The chord test must fail on copper BETWEEN its endpoints, which is
+    # exactly what the endpoint-only checks of the A* cannot see.
+    b = _mini_board()
+    obs = hn.Obstacles(b, "TESTNET")
+    # key (0,0)'s O5.2 centre NPTH sits at (10.55, 25.0); both ends of this
+    # chord are outside it, the middle is not
+    assert obs.clear(7.0, 25.0, "F.Cu", 0.075)
+    assert obs.clear(14.0, 25.0, "F.Cu", 0.075)
+    assert not hn.chord_clear(obs, "F.Cu", 0.15, 7.0, 25.0, 14.0, 25.0), \
+        "chord drove straight through a mounting hole"
+    # the open strip between SW6 and SW7 takes one
+    assert hn.chord_clear(obs, "F.Cu", 0.15, 35.0, 45.0, 43.0, 45.0)
+
+def test_phase_smooth_straightens_a_staircase_and_keeps_its_ends():
+    # End to end on the real board: a hand-built staircase in open copper
+    # comes back as fewer, longer segments with the same two endpoints.
+    b = _mini_board()
+    plan = rt.Plan()
+    x, y, segs = 35.0, 45.0, []
+    for i in range(40):
+        segs.append(("TESTNET", "F.Cu", x, y, x + 0.1, y, 0.15))
+        x += 0.1
+        segs.append(("TESTNET", "F.Cu", x, y, x, y + 0.1, 0.15))
+        y += 0.1
+    plan.commit(b, segs, [])
+    # phase_smooth rounds to 4dp, which is below the 0.1mm grid and only
+    # tidies float drift from the accumulated steps
+    ends = tuple(round(v, 4) for v in
+                 (segs[0][2], segs[0][3], segs[-1][4], segs[-1][5]))
+    rt.phase_smooth(b, plan)
+    assert len(plan.segs) < len(segs) / 4, \
+        f"{len(segs)} -> {len(plan.segs)} segments is not a simplification"
+    assert tuple(round(v, 4) for v in
+                 (plan.segs[0][2], plan.segs[0][3],
+                  plan.segs[-1][4], plan.segs[-1][5])) == ends, "endpoints moved"
+    for a, c in zip(plan.segs, plan.segs[1:]):
+        assert (a[4], a[5]) == (c[2], c[3]), "smoothed path is not continuous"
+    assert [s for s in b.segs if s[0] == "TESTNET"] == plan.segs, \
+        "board copper was not updated with the straightened geometry"
+
 def test_allowed_layers_excludes_in1_from_stepping():
     b = _mini_board()
     obs = hn.Obstacles(b, "TESTNET")
@@ -798,6 +851,9 @@ TESTS = [
     ("check: expected-overlap rule", test_expected_overlap_mini),
     ("engine: NPTH blocks all layers", test_npth_blocks_every_copper_layer),
     ("engine: via clears all layers", test_via_clearance_checked_on_all_layers),
+    ("engine: straighten keeps needed corners", test_straighten_keeps_only_the_corners_it_needs),
+    ("engine: chord_clear sees between ends", test_chord_clear_sees_what_a_point_check_would_miss),
+    ("phase: smooth straightens a staircase", test_phase_smooth_straightens_a_staircase_and_keeps_its_ends),
     ("engine: allowed_layers excludes stepping", test_allowed_layers_excludes_in1_from_stepping),
     ("engine: allowed_layers default", test_allowed_layers_default_is_all_four),
     ("engine: allowed_layers via landing", test_allowed_layers_via_never_lands_on_in1),

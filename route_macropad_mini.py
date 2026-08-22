@@ -2501,6 +2501,179 @@ def phase_gnd(board, plan):
 
 
 # ------------------------------------------------------------- gate A ----
+def _pt(x, y):
+    return (round(x, 4), round(y, 4))
+
+
+VIA_PIN = 0.15          # a chain point this close to one of its net's vias
+                        # is holding that via; it may not be straightened away
+
+# The USB pair is length-matched, not merely connected: its detours were
+# swept against usb_skew() to land at 0.265mm. Straightening is blind to
+# that -- it shortens the two legs by different amounts and took the skew
+# to 2.068mm the first time it was let near them. Their staircase is the
+# price of the match, and the match is worth more.
+SMOOTH_EXCLUDE = frozenset({"USB_DM", "USB_DP"})
+
+
+def _net_partition(board, net):
+    """How `net`'s pads and vias currently group into touching islands.
+
+    The same merge rule gate A uses (hn.components, then union anything
+    whose same-layer points come within 0.089mm). Straightening must leave
+    this partition untouched -- that is what "the copper still connects
+    what it used to" means, for a signal net and for GND alike, since a GND
+    island is only legal while it still holds a via.
+    """
+    comps = hn.components(board, net)
+    parent = list(range(len(comps)))
+
+    def find(a):
+        while parent[a] != a:
+            parent[a] = parent[parent[a]]
+            a = parent[a]
+        return a
+
+    for i in range(len(comps)):
+        for j in range(i + 1, len(comps)):
+            if find(i) == find(j):
+                continue
+            if any(l1 == l2 and (x1 - x2) ** 2 + (y1 - y2) ** 2 < 0.089 ** 2
+                   for (x1, y1, l1) in comps[i]["pts"]
+                   for (x2, y2, l2) in comps[j]["pts"]):
+                parent[find(i)] = find(j)
+    nvias = {(round(v[1], 3), round(v[2], 3)) for v in board.vias
+             if v[0] == net}
+    groups = {}
+    for k, c in enumerate(comps):
+        g = groups.setdefault(find(k), set())
+        g.update(("pad", i) for i in c["pads"])
+        g.update(("via", round(x, 3), round(y, 3)) for (x, y, _L) in c["pts"]
+                 if (round(x, 3), round(y, 3)) in nvias)
+    return frozenset(frozenset(g) for g in groups.values() if g)
+
+
+def phase_smooth(board, plan):
+    """Pull the grid staircase out of the finished plan.
+
+    A* walks a 0.1mm grid in eight directions, so every line that is not
+    exactly 0/45/90/135 degrees arrives as alternating orthogonal and
+    diagonal steps -- 70% of the emitted segments, and up to 8% of length
+    that buys nothing.
+
+    This runs AFTER every net is routed, deliberately. Straightening inside
+    the search cuts corners through channels later nets still need: tried
+    that way first, ADC_AVDD's only route closed and phase_critical
+    asserted. As a post-pass no routing decision can change -- the topology
+    is the one the phases already found -- and every chord is checked
+    against all foreign copper, so the geometry only tightens.
+
+    Two things must survive the straightening, and both are enforced rather
+    than hoped for:
+
+    * Attachment points. A point is pinned when it is an end, a junction
+      (degree other than two ACROSS THE WHOLE NET, not just its own layer),
+      a change of layer or width, or within VIA_PIN of one of the net's
+      vias. That last one is not pedantry: a stitch jumper legally ends a
+      snapped half-grid off its via centre, so pinning by exact coordinate
+      misses it and the straightened chain walks away from the via.
+    * The islands themselves. Each net is straightened, then its partition
+      is recomputed; if it changed at all the net is reverted whole and the
+      staircase stays. Verified, not assumed -- the first version of this
+      pass split 17 nets and orphaned four GND stitch vias, and gate A is
+      too late to learn that from.
+
+    Nets are done one at a time with the board updated as each finishes, so
+    for any pair of paths the later one is judged against the earlier one's
+    final geometry.
+    """
+    order, per_net = [], {}
+    for s in plan.segs:
+        if s[0] not in per_net:
+            per_net[s[0]] = []
+            order.append(s[0])
+        per_net[s[0]].append(s)
+
+    reverted = []
+    for net in order:
+        if net in SMOOTH_EXCLUDE:
+            continue
+        segs = per_net[net]
+        before = _net_partition(board, net)
+        obs = hn.Obstacles(board, net)
+        adj = {}
+        for i, (_n, L, x1, y1, x2, y2, w) in enumerate(segs):
+            a, b = _pt(x1, y1), _pt(x2, y2)
+            if a == b:
+                continue
+            adj.setdefault(a, []).append((b, i, L, w))
+            adj.setdefault(b, []).append((a, i, L, w))
+        nv = [(v[1], v[2]) for v in plan.vias if v[0] == net]
+        npads = [pd for pd in board.pads if pd[0] == net]
+
+        def pinned(p):
+            e = adj[p]
+            if len(e) != 2 or e[0][2:] != e[1][2:]:
+                return True
+            if any((p[0] - vx) ** 2 + (p[1] - vy) ** 2 < VIA_PIN ** 2
+                   for vx, vy in nv):
+                return True
+            # A pad joins the net's copper only where an ENDPOINT lands
+            # inside it (hn.components, half-a-grid slack) -- not wherever
+            # copper happens to cross it. So a point sitting in one of this
+            # net's own pads is load-bearing: straighten it away and the pad
+            # falls out of the island even though the chord still runs over
+            # it.
+            return any(hn.pad_hit(pd, p[0], p[1], e[0][2], slack=hn.GRID / 2)
+                       for pd in npads)
+
+        pins = {p for p in adj if pinned(p)}
+        done, repl = set(), {}
+        for start in sorted(pins):
+            for nxt, si, L, w in sorted(adj[start], key=lambda e: e[1]):
+                if si in done:
+                    continue
+                done.add(si)
+                chain, used, cur, cs = [start, nxt], [si], nxt, si
+                while cur not in pins:
+                    step = [(q, j) for q, j, _L, _w in adj[cur] if j != cs]
+                    if not step or step[0][1] in done:
+                        break
+                    cur, cs = step[0]
+                    done.add(cs)
+                    used.append(cs)
+                    chain.append(cur)
+                kept = hn.straighten(
+                    chain, lambda p, q: hn.chord_clear(obs, L, w,
+                                                       p[0], p[1], q[0], q[1],
+                                                       bbox=board.bbox))
+                head = min(used)
+                repl[head] = [(net, L, a[0], a[1], b[0], b[1], w)
+                              for a, b in zip(kept, kept[1:]) if a != b]
+                for j in used:
+                    if j != head:
+                        repl[j] = []
+        # segments in a cycle with no pinned point are never walked; they
+        # keep their original geometry rather than being dropped
+        new = []
+        for i, s in enumerate(segs):
+            new.extend(repl[i]) if i in repl else new.append(s)
+
+        board.segs = [s for s in board.segs if s[0] != net] + new
+        if _net_partition(board, net) == before:
+            per_net[net] = new
+        else:
+            board.segs = [s for s in board.segs if s[0] != net] + segs
+            reverted.append(net)
+
+    out = []
+    for net in order:
+        out.extend(per_net[net])
+    hn.log(f"phase_smooth: {len(plan.segs)} -> {len(out)} segments"
+           + (f", reverted {reverted}" if reverted else ""))
+    plan.segs = out
+
+
 def gate_a(board, plan):
     """The router's own physics gate, run before anything is saved.
     Returns a list of failure strings; empty means the plan may ship."""
@@ -2599,6 +2772,7 @@ def compute(board=None):
     phase_power(board, plan, tips)
     phase_matrix(board, plan, tips)
     phase_gnd(board, plan)
+    phase_smooth(board, plan)
     return board, plan
 
 
