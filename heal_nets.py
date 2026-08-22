@@ -233,6 +233,27 @@ def pad_hit(pad, x, y, layer, slack=0.0):
     return rect_dist(x, y, px, py, w, h, rot) <= slack
 
 
+def poured_nets(board):
+    r"""Nets that own a copper zone.
+
+    Two formats to satisfy: this repo's generator writes
+    `(zone (net 1) (net_name "GND") ...)`, KiCad's own save writes
+    `(zone\n\t(net "GND") ...)`. And `\(zone` without a word boundary also
+    matches the `(zone_connect N)` inside every footprint, which is how the
+    old pattern found "GND" -- by picking up whatever `(net "...")` came
+    within 400 characters of a footprint's pad. It happened to be right on
+    this board and is right nowhere by construction.
+    """
+    out = set()
+    for m in re.finditer(r'\(zone\b', board.text):
+        blk = board.text[m.start():m.start() + 600]
+        nm = re.search(r'\(net_name "([^"]+)"\)', blk) or \
+            re.search(r'\(net "([^"]+)"\)', blk)
+        if nm:
+            out.add(nm.group(1))
+    return out
+
+
 def components(board, net):
     """Union-find over this net's own copper; returns list of components.
 
@@ -646,7 +667,7 @@ def main():
     # components and 35 "gaps" when KiCad says only one pad is truly loose.)
     # For a poured net the correct fix is a stitching via to the pour, not a
     # track -- see --stitch.
-    poured = set(re.findall(r'\(zone[\s\S]{0,400}?\(net "([^"]+)"\)', b.text))
+    poured = poured_nets(b)
     skipped = [n for n in nets if n in poured]
     if skipped and not args.allow_poured:
         log(f"skipping poured net(s) {', '.join(sorted(skipped))} -- "

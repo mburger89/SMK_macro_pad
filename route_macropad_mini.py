@@ -2501,6 +2501,103 @@ def phase_gnd(board, plan):
 
 
 # ------------------------------------------------------------- gate A ----
+def phase_prune(board, plan):
+    """Cut the copper that carries nothing.
+
+    The escapes and matrix corridors are reserved *by construction* -- more
+    of them than the routing turns out to need, because having the corridor
+    guaranteed is what lets the search terminate. Once every net is closed
+    the surplus is dead metal: tails ending in air and the vias they were
+    going to land on. Electrically it costs nothing. What it costs is
+    legibility -- it is exactly the copper you cannot tell from a mistake
+    when you open the board a year later -- and DRC is no help finding it,
+    since it names only the head of each twig (4 warnings for an
+    11-segment, 35mm set).
+
+    A segment end is supported when it sits in one of its net's pads, on
+    one of its vias, or on other live copper of the net on the same layer.
+    Anything unsupported goes, and the removal repeats until nothing more
+    falls: a twig is peeled one segment at a time. A via then needs live
+    copper on two layers to justify its hole.
+
+    Poured nets are skipped. A GND track ending in mid-air is still
+    connected -- the pour it lies in is the connection -- so "unsupported
+    end" would mean the wrong thing there.
+    """
+    poured = hn.poured_nets(board)
+    drop_s, drop_v = set(), set()
+    for net in sorted({s[0] for s in plan.segs}):
+        if net in poured:
+            continue
+        pads = [pd for pd in board.pads if pd[0] == net]
+        live_s = {i for i, s in enumerate(plan.segs) if s[0] == net}
+        live_v = {k for k, v in enumerate(plan.vias) if v[0] == net}
+
+        def in_pad(x, y, layer):
+            return any(hn.pad_hit(pd, x, y, layer, slack=hn.GRID / 2)
+                       for pd in pads)
+
+        def on_via(x, y):
+            return any(math.hypot(x - plan.vias[k][1],
+                                  y - plan.vias[k][2]) < VIA_PIN
+                       for k in live_v)
+
+        while True:
+            gone = False
+            for i in sorted(live_s):
+                _n, L, x1, y1, x2, y2, w = plan.segs[i]
+                for ex, ey in ((x1, y1), (x2, y2)):
+                    if in_pad(ex, ey, L) or on_via(ex, ey):
+                        continue
+                    if any(hn.seg_pt_dist(plan.segs[j][2], plan.segs[j][3],
+                                          plan.segs[j][4], plan.segs[j][5],
+                                          ex, ey) <= (w + plan.segs[j][6]) / 2
+                           for j in live_s
+                           if j != i and plan.segs[j][1] == L):
+                        continue
+                    live_s.discard(i)
+                    gone = True
+                    break
+                if gone:
+                    break
+            if gone:
+                continue
+            for k in sorted(live_v):
+                _n, vx, vy = plan.vias[k]
+                reach = {plan.segs[j][1] for j in live_s
+                         if hn.seg_pt_dist(plan.segs[j][2], plan.segs[j][3],
+                                           plan.segs[j][4], plan.segs[j][5],
+                                           vx, vy) < VIA_PIN}
+                if any(hn.pad_hit(pd, vx, vy, L2, slack=hn.GRID / 2)
+                       for pd in pads for L2 in hn.COPPER):
+                    reach = reach | {"pad"}
+                if len(reach) < 2:
+                    live_v.discard(k)
+                    gone = True
+                    break
+            if not gone:
+                break
+        drop_s |= {i for i, s in enumerate(plan.segs)
+                   if s[0] == net and i not in live_s}
+        drop_v |= {k for k, v in enumerate(plan.vias)
+                   if v[0] == net and k not in live_v}
+
+    if drop_s or drop_v:
+        cut = sum(math.hypot(plan.segs[i][4] - plan.segs[i][2],
+                             plan.segs[i][5] - plan.segs[i][3])
+                  for i in drop_s)
+        hn.log(f"phase_prune: cut {len(drop_s)} orphaned segments "
+               f"({cut:.2f}mm) and {len(drop_v)} orphaned vias")
+    plan.segs = [s for i, s in enumerate(plan.segs) if i not in drop_s]
+    plan.vias = [v for k, v in enumerate(plan.vias) if k not in drop_v]
+    # The board is simply re-stated from the plan: load_board refuses an
+    # already-routed board, so every piece of copper on it came from here.
+    # (Order may differ from board.segs' own after phase_smooth regroups by
+    # net; content is what anything downstream reads.)
+    board.segs = list(plan.segs)
+    board.vias = [(n, x, y, hn.VIA_DIA) for n, x, y in plan.vias]
+
+
 def _pt(x, y):
     return (round(x, 4), round(y, 4))
 
@@ -2772,7 +2869,16 @@ def compute(board=None):
     phase_power(board, plan, tips)
     phase_matrix(board, plan, tips)
     phase_gnd(board, plan)
+    # Prune on both sides of the smoothing. Before, so dead twigs stop
+    # pinning points that would otherwise straighten. After, because
+    # straightening MAKES orphans: where a twig ended on another chain
+    # mid-span, pulling that chain straight moves the copper out from
+    # under it, and the island check cannot see it happen -- a twig has no
+    # pads of its own, so the partition is unchanged. Measured: 4 segments
+    # (3.62mm) survived a single pre-pass.
+    phase_prune(board, plan)
     phase_smooth(board, plan)
+    phase_prune(board, plan)
     return board, plan
 
 

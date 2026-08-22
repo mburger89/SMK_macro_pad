@@ -439,14 +439,13 @@ The router never touches the board file in place. It computes, self-checks
 (gate A: full connectivity per net from its own geometry, NPTH/courtyard
 clearances), and emits to a *copy* (`--emit-file`) or a JSON dump
 (`--json`). The run is deterministic — two computes produce byte-identical
-dumps (1536 segments, 257 vias).
+dumps (1516 segments, 253 vias).
 
 **Straightening.** The A* walks a 0.1mm grid in eight directions, so every
 line that is not exactly 0/45/90/135° arrived as an alternating staircase —
 70% of the segments, and a few percent of length that bought nothing.
 `phase_smooth` pulls each chain straight afterwards, taking the longest
-chords that still clear everything: 5179 → 1536 segments, 3350 → 3257mm of
-copper, at whatever angle the geometry allows.
+chords that still clear everything, at whatever angle the geometry allows.
 
 It runs *after* every net is routed, and that ordering is the whole design.
 Straightening inside the search cuts corners through channels later nets
@@ -486,20 +485,36 @@ pin, is walled in by its own pad row, a switch keepout and the crystal's
 forced corridor; the die still grounds through the exposed pad's 3×3 via
 grid, and the GND net is otherwise fully stitched. Remaining warning
 classes are the pre-existing baselines (library-mismatch, courtyard,
-silkscreen) plus a handful of dangling-copper warnings from deliberately
-reserved-but-unused corridor tails and vias — spare capacity the
-by-construction guarantees were built on, left in place on purpose.
+silkscreen) and `starved_thermal`, down from 8 to 4 with the straightening.
+**Dangling copper is gone entirely** — `track_dangling`, `via_dangling` and
+`copper_sliver` all read zero, where the first routed board carried 5, 3
+and 1.
 
-Straightening moved that warning tail around a little, all of it in the
-right direction except one: starved thermals 8 → 4, dangling tracks 5 → 4,
-dangling vias unchanged at 3, and **one new `copper_sliver` warning on
-In2.Cu**. That one is the cost of free-angle chords — two near-parallel
-same-net runs that the grid used to keep a whole step apart can now close
-to a hair — and KiCad reports it without a location. It is advisory, not a
-clearance failure, and the board still reports zero copper violations.
-Deduplicating the 31 exactly-retraced segments the retry ladders leave
-behind does *not* clear it (tried; it trades the sliver for an extra
-dangling end), so it stands as an accepted warning.
+**Pruning.** Those were not stray mistakes, they were the reservations.
+The escapes and matrix corridors are committed *by construction* — more of
+them than the routing turns out to need, because having the corridor
+guaranteed is what lets the search terminate — and the surplus was left in
+place as spare capacity. It reads as a mistake when you open the board a
+year later, and DRC is little help finding it: it names only the head of
+each twig, 4 warnings for what was really 21 segments and 4 vias. So
+`phase_prune` peels it. A segment end is supported when it sits in one of
+its net's pads, on one of its vias, or on other live copper of the net on
+the same layer; anything else goes, and the pass repeats until nothing
+more falls. A via then needs live copper on two layers to justify its
+hole. Poured nets are skipped — a GND track ending in mid-air is connected
+by the pour it lies in, so "unsupported end" would mean the wrong thing.
+
+It runs on **both sides** of the straightening. Before, so dead twigs stop
+pinning points that would otherwise straighten. After, because
+straightening *makes* orphans: where a twig ended on another chain
+mid-span, pulling that chain straight moves the copper out from under it,
+and the island check cannot catch that — a twig has no pads of its own, so
+the partition is unchanged either way. A single pre-pass left 4 such
+segments behind; running it on both sides leaves none, confirmed by a
+separately written sweep of the finished board.
+
+The `copper_sliver` warning that free-angle chords introduced turned out
+to live on this orphaned copper, and went away with it.
 
 Getting to zero copper violations was mostly *engine* work, not routing
 work: DRC surfaced five bugs in the shared A* engine (diagonal corner-cut

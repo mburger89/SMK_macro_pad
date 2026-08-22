@@ -520,6 +520,40 @@ def test_via_clearance_checked_on_all_layers():
     assert not all(obs.clear(40.0, 45.0, L, hn.VIA_DIA / 2)
                    for L in hn.COPPER), "via barrel ignores inner-layer copper"
 
+def test_phase_prune_peels_a_twig_but_keeps_the_route():
+    # A tail hanging off a real route carries nothing and must go, one
+    # segment at a time; the copper that reaches a pad must stay.
+    b = _mini_board()
+    plan = rt.Plan()
+    a = rt.pad_pts(b, "U1", 26)[0]             # RUN at U1
+    c = rt.pad_pts(b, "C9", 1)[0]              # RUN at C9 -- the other end
+    keep = [("RUN", "B.Cu", a[0], a[1], c[0], c[1], 0.15)]
+    mid = ((a[0] + c[0]) / 2, (a[1] + c[1]) / 2)
+    twig = [("RUN", "B.Cu", mid[0], mid[1], mid[0], mid[1] - 1.0, 0.15),
+            ("RUN", "B.Cu", mid[0], mid[1] - 1.0, mid[0] - 0.6, mid[1] - 1.0, 0.15)]
+    plan.commit(b, keep + twig, [])
+    rt.phase_prune(b, plan)
+    assert plan.segs == keep, f"expected the twig gone, got {plan.segs}"
+
+def test_phase_prune_leaves_poured_nets_alone():
+    # A GND track ending in mid-air is connected -- by the pour it lies in.
+    b = _mini_board()
+    plan = rt.Plan()
+    stub = [("GND", "B.Cu", 30.0, 60.0, 31.0, 60.0, 0.15)]
+    plan.commit(b, stub, [])
+    rt.phase_prune(b, plan)
+    assert plan.segs == stub, "pruned copper that the GND pour connects"
+
+def test_phase_prune_drops_a_via_left_on_one_layer():
+    # A via with live copper on only one side is just a hole.
+    b = _mini_board()
+    plan = rt.Plan()
+    pad = rt.pad_pts(b, "U1", 26)[0]
+    plan.commit(b, [("RUN", "B.Cu", pad[0], pad[1], pad[0] - 1.0, pad[1], 0.15)],
+                [("RUN", pad[0] - 1.0, pad[1])])
+    rt.phase_prune(b, plan)
+    assert not plan.vias, "kept a via with copper on one layer only"
+
 def test_straighten_keeps_only_the_corners_it_needs():
     # Pure geometry: a staircase between two points collapses to one chord
     # when everything is reachable, and survives intact when nothing is.
@@ -851,6 +885,9 @@ TESTS = [
     ("check: expected-overlap rule", test_expected_overlap_mini),
     ("engine: NPTH blocks all layers", test_npth_blocks_every_copper_layer),
     ("engine: via clears all layers", test_via_clearance_checked_on_all_layers),
+    ("phase: prune peels a twig", test_phase_prune_peels_a_twig_but_keeps_the_route),
+    ("phase: prune spares poured nets", test_phase_prune_leaves_poured_nets_alone),
+    ("phase: prune drops a one-sided via", test_phase_prune_drops_a_via_left_on_one_layer),
     ("engine: straighten keeps needed corners", test_straighten_keeps_only_the_corners_it_needs),
     ("engine: chord_clear sees between ends", test_chord_clear_sees_what_a_point_check_would_miss),
     ("phase: smooth straightens a staircase", test_phase_smooth_straightens_a_staircase_and_keeps_its_ends),
