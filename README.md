@@ -340,8 +340,11 @@ into the clear bands between the key rows. Design notes:
 It imports `generate_macropad.py` rather than forking it, so a fix to a
 footprint builder reaches both boards.
 
-Its own DRC run as generated — before routing; see the routing section
-below for the routed state (2026-08-15, `--refill-zones` so the GND pours
+Its own DRC run as generated — before routing. **The board committed here
+is now routed**; the table below is the as-generated baseline, kept because
+it is what `generate_macropad_mini.py` produces on its own and what the
+routing is measured against. See the routing section below for the routed
+state (2026-08-15, `--refill-zones` so the GND pours
 are actually filled before clearance is judged — a fresh board declares its
 zones without filled-polygon data, and skipping this flag judges clearance
 against empty pours) found 134 violations, 143 unconnected pads, and 60
@@ -437,6 +440,17 @@ The router never touches the board file in place. It computes, self-checks
 clearances), and emits to a *copy* (`--emit-file`) or a JSON dump
 (`--json`). The run is deterministic — two computes produce byte-identical
 dumps (5179 segments, 257 vias).
+
+That copper is now **in the committed board**. The path it took, and the
+one to repeat: compute to a scratch copy (`--emit-file`), check that copy
+headless with `kicad-cli pcb drc`, open the copy in KiCad's PCB editor, and
+let KiCad write the repo board itself (`Save As` over
+`smk_macropad_mini.kicad_pcb`). KiCad authors the final bytes, so the file
+is canonically formatted rather than script-serialised. Footprint placement
+is unchanged by the round trip — `kicad-cli pcb export pos` on the board
+before and after the save diffs clean, all 87 parts. Note the ordering
+hazard: `generate_macropad_mini.py` overwrites the board, so regenerating
+throws the routing away and it has to be recomputed.
 
 The external authority is `kicad-cli pcb drc --refill-zones` with the
 project's rules (min track 0.09, hole clearance 0.2, edge 0.3 — the JLCPCB

@@ -40,7 +40,11 @@ generate_macropad.py's side="B" support, which mirrors local X. The library
 footprints in kbd.pretty stay front-side, so KiCad's "Update Footprints from
 Library" would silently un-flip every one of them. Do not run it.
 
-Routing is NOT done here; the board ships ratsnest-only.
+Routing is NOT done here -- this script emits placement and nets only, and
+it OVERWRITES the board file. The committed board now carries routed copper
+(5179 segments, 257 vias) from route_macropad_mini.py, so re-running this
+generator DISCARDS that routing. Re-route afterwards; the router recomputes
+from source deterministically, so nothing is lost that cannot be rebuilt.
 """
 import math
 import os

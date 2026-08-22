@@ -477,8 +477,29 @@ def test_expected_overlap_mini():
 
 
 # ---------------------------------------------------------- routing engine
+_UNROUTED = None
+
+def _unrouted_board():
+    """Path to a freshly generated, *unrouted* copy of the mini board.
+
+    The committed board carries routed copper now, so these tests cannot
+    read it: rt.load_board() refuses a board that already has segments, and
+    the free space the route() tests probe is full of tracks. Rebuild the
+    same placement from source into a temp file instead -- same generator,
+    no routing -- so the engine sees the board it is meant to route.
+    """
+    global _UNROUTED
+    if _UNROUTED is None:
+        import os, tempfile
+        gm.FPBOX.clear()
+        pcb = mini.build_pcb()
+        _UNROUTED = os.path.join(tempfile.mkdtemp(), "unrouted.kicad_pcb")
+        with open(_UNROUTED, "w") as f:
+            f.write(pcb)
+    return _UNROUTED
+
 def _mini_board():
-    return hn.Board("smk_macropad_mini/smk_macropad_mini.kicad_pcb")
+    return hn.Board(_unrouted_board())
 
 def test_npth_blocks_every_copper_layer():
     # Key (0,0)'s Ø5.2 centre NPTH is at (10.55, 25.0). A point on In2.Cu
@@ -539,8 +560,12 @@ def test_router_refuses_a_routed_board(tmp_hint="scratch copy"):
     import shutil, tempfile, os
     d = tempfile.mkdtemp()
     p = os.path.join(d, "b.kicad_pcb")
-    shutil.copy("smk_macropad_mini/smk_macropad_mini.kicad_pcb", p)
+    # Start from the *unrouted* board, so the single segment appended below
+    # is the only copper on it -- otherwise the refusal proves nothing about
+    # this test's own doing.
+    shutil.copy(_unrouted_board(), p)
     b = hn.Board(p)
+    assert not b.segs, "fixture board is not unrouted"
     b.append([("GND", "F.Cu", 1.0, 1.0, 2.0, 1.0, 0.25)], [], p)
     try:
         rt.load_board(p)
@@ -549,12 +574,12 @@ def test_router_refuses_a_routed_board(tmp_hint="scratch copy"):
     raise AssertionError("router ran on a board that already has segments")
 
 def test_pad_pts_finds_u1_usb():
-    b = rt.load_board()
+    b = rt.load_board(_unrouted_board())
     pts = rt.pad_pts(b, "U1", "47")     # USB_DP
     assert pts and all(L == "B.Cu" for _, _, L in pts), pts
 
 def test_plan_commit_feeds_obstacles():
-    b = rt.load_board()
+    b = rt.load_board(_unrouted_board())
     plan = rt.Plan()
     plan.commit(b, [("COL0", "In2.Cu", 30.0, 45.0, 40.0, 45.0, 0.25)], [])
     obs = hn.Obstacles(b, "ROW0")       # a DIFFERENT net
@@ -562,7 +587,7 @@ def test_plan_commit_feeds_obstacles():
         "committed plan copper is invisible to the next net"
 
 def test_dump_is_deterministic_and_mcp_shaped():
-    b1, b2 = rt.load_board(), rt.load_board()
+    b1, b2 = rt.load_board(_unrouted_board()), rt.load_board(_unrouted_board())
     p1, p2 = rt.Plan(), rt.Plan()
     for p, b in ((p1, b1), (p2, b2)):
         p.commit(b, [("GND", "B.Cu", 1.0, 2.0, 3.0, 2.0, 0.25)],
@@ -585,7 +610,7 @@ def test_fanout_produces_42_stubs_two_ranks():
     # per-face table (14+11+9+8=42) predates that final GPIO allocation and
     # was never reconciled with it; 39 is what the on-disk board actually
     # has, confirmed against the raw .kicad_pcb pad text.
-    b = rt.load_board(); plan = rt.Plan()
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
     tips = rt.escape_fanout(b, plan)
     assert len(tips) == 39, len(tips)
     # every fanout segment is a plain W_STUB stub/lane, one of the 0.10mm
@@ -610,7 +635,7 @@ def test_fanout_stub_clears_neighbour_pads():
     # max(w,h)/2 bound used below is conservative for a rotated pad and
     # trips on that in-line neighbour even though the real 0.2mm-tall edge
     # clears by 0.225mm.
-    b = rt.load_board(); plan = rt.Plan()
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
     rt.escape_fanout(b, plan)
     u1 = [p for p in b.pads if p[7] == "U1" and p[8] != "57"]
     # exact rotated-rect clearance, sampled along each committed segment:
@@ -627,7 +652,7 @@ def test_fanout_stub_clears_neighbour_pads():
             assert worst - w / 2 >= 0.19, (n, p[8], worst)
 
 def test_thermal_grid_is_nine_gnd_vias_inside_the_pad():
-    b = rt.load_board(); plan = rt.Plan()
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
     rt.escape_fanout(b, plan)
     g = [(x, y) for n, x, y in plan.vias if n == "GND"]
     assert len(g) >= 9
@@ -636,20 +661,20 @@ def test_thermal_grid_is_nine_gnd_vias_inside_the_pad():
 
 # ---------------------------------------------------------- chain driver
 def test_route_chain_connects_two_real_pads():
-    b = rt.load_board(); plan = rt.Plan()
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
     # R10 pad 1 and R11 pad 1 share RM2_DATA, ~4.5mm apart in the strip
     ok = rt.route_chain(b, plan, "RM2_DATA", [("R10", "1"), ("R11", "1")])
     assert ok and plan.segs and not plan.worklist
 
 def test_route_chain_respects_layer_restriction():
-    b = rt.load_board(); plan = rt.Plan()
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
     ok = rt.route_chain(b, plan, "RM2_DATA", [("R10", "1"), ("R11", "1")],
                         layers=["F.Cu"])
     assert ok and plan.segs and not plan.worklist
     assert {s[1] for s in plan.segs} <= {"F.Cu"}
 
 def test_route_chain_failure_lands_on_worklist():
-    b = rt.load_board(); plan = rt.Plan()
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
     ok = rt.route_chain(b, plan, "RM2_DATA",
                         [("R10", "1"), (200.0, 200.0, "F.Cu")],
                         margins=(1.0,))
@@ -658,7 +683,7 @@ def test_route_chain_failure_lands_on_worklist():
 
 # ---------------------------------------------------------- critical phase
 def test_phase_critical_closes_its_nets():
-    b = rt.load_board(); plan = rt.Plan()
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
     tips = rt.escape_fanout(b, plan)
     rt.phase_critical(b, plan, tips)
     assert not plan.worklist, plan.worklist
@@ -683,7 +708,7 @@ def test_phase_critical_closes_its_nets():
 
 
 def test_power_and_matrix_close():
-    b = rt.load_board(); plan = rt.Plan()
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
     tips = rt.escape_fanout(b, plan)
     rt.phase_critical(b, plan, tips)
     rt.phase_power(b, plan, tips)
@@ -711,13 +736,13 @@ def test_gate_a_green_and_deterministic():
     # passes the router's own physics gate, and running it twice yields a
     # byte-identical geometry dump (no RNG, sorted iteration everywhere)
     import json as _json
-    b1, p1 = rt.compute()
+    b1, p1 = rt.compute(rt.load_board(_unrouted_board()))
     fails = rt.gate_a(b1, p1)
     assert not fails, fails
     # GND stitching happened at scale: one via per SMD GND pad or cluster
     gnd_vias = [v for v in p1.vias if v[0] == "GND"]
     assert len(gnd_vias) >= 40, len(gnd_vias)
-    b2, p2 = rt.compute()
+    b2, p2 = rt.compute(rt.load_board(_unrouted_board()))
     assert (_json.dumps(p1.dump(), sort_keys=True)
             == _json.dumps(p2.dump(), sort_keys=True)), "non-deterministic"
 
