@@ -329,6 +329,12 @@ class Obstacles:
         self.segs = [s for s in board.segs if s[0] != net]
         self.vias = [v for v in board.vias if v[0] != net]
         self.pads = [p for p in board.pads if p[0] != net]
+        # Foreign copper is what `clear` judges, but some callers need to
+        # know about pads on the via's OWN net too -- same-net copper is
+        # exempt from the oracle by design, so a via placed by this net
+        # would never see them. Indexed separately so `clear` keeps its
+        # meaning.
+        self.padgrid = defaultdict(list)
         # Spatial bucketing keeps the per-point query cheap.
         self.cell = 2.0
         self.grid = defaultdict(list)
@@ -352,6 +358,10 @@ class Obstacles:
             for c in self._cells_box(p[2], p[3],
                                      math.hypot(p[4], p[5]) / 2 + reach):
                 self.grid[c].append(("p", p))
+        for p in board.pads:
+            for c in self._cells_box(p[2], p[3],
+                                     math.hypot(p[4], p[5]) / 2 + reach):
+                self.padgrid[c].append(p)
 
     def _cell(self, x, y):
         return (int(x // self.cell), int(y // self.cell))
@@ -370,6 +380,19 @@ class Obstacles:
             t = i / n
             out |= self._cells_box(x1 + t * (x2 - x1), y1 + t * (y2 - y1), r)
         return out
+
+    def in_pad(self, x, y, halo, layer=None):
+        """Does a disc of radius `halo` touch ANY pad, this net's included?
+
+        `layer` restricts the test to pads present on that layer; a via
+        drills every layer, so it asks about all of them and leaves it None.
+        """
+        for p in self.padgrid.get(self._cell(x, y), ()):
+            if layer is not None and layer not in p[1]:
+                continue
+            if rect_dist(x, y, p[2], p[3], p[4], p[5], p[6]) < halo:
+                return True
+        return False
 
     def clear(self, x, y, layer, halo):
         """True if a disc of radius `halo` at (x,y,layer) touches no foreign copper."""

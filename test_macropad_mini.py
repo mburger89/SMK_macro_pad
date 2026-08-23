@@ -738,12 +738,36 @@ def test_fanout_stub_clears_neighbour_pads():
                         for t in range(21))
             assert worst - w / 2 >= 0.19, (n, p[8], worst)
 
-def test_thermal_grid_is_nine_gnd_vias_inside_the_pad():
+def test_ep_is_grounded_from_outside_the_pad():
+    # U1's exposed pad is the die ground and must reach the plane, but not
+    # through holes in the pad itself: nine holes in a 3.2mm pad is the one
+    # case on this board that really forces filled-and-capped vias at the
+    # fab. The vias ring the pad instead, each on a stub back to it.
+    import math
     b = rt.load_board(_unrouted_board()); plan = rt.Plan()
     rt.escape_fanout(b, plan)
-    g = [(x, y) for n, x, y in plan.vias if n == "GND"]
-    assert len(g) >= 9
-    assert all(abs(x-65.5) <= 2.2 and abs(y-37.185) <= 2.2 for x, y in g[:9])
+    ep = [p for p in b.pads if p[7] == "U1" and p[8] == "57"][0]
+    ring = [(x, y) for n, x, y in plan.vias if n == "GND"
+            and max(abs(x - ep[2]), abs(y - ep[3])) <= rt.EP_HALF + 1.75]
+    assert len(ring) >= 4, f"only {len(ring)} GND vias reached the pad"
+    for x, y in ring:
+        assert hn.rect_dist(x, y, ep[2], ep[3], ep[4], ep[5], ep[6]) \
+            >= hn.VIA_DIA / 2, f"via ({x},{y}) is inside the exposed pad"
+        assert any(min(math.hypot(s[2] - x, s[3] - y),
+                       math.hypot(s[4] - x, s[5] - y)) < 0.01
+                   for s in plan.segs if s[0] == "GND"), \
+            f"via ({x},{y}) has no stub back to the pad"
+
+def test_in_pad_sees_the_vias_own_net():
+    # The clearance oracle exempts same-net copper by design, so a via would
+    # never see a pad on its own net. in_pad is the second opinion that does.
+    b = _mini_board()
+    obs = hn.Obstacles(b, "GND")
+    ep = [p for p in b.pads if p[7] == "U1" and p[8] == "57"][0]
+    assert obs.clear(ep[2], ep[3], "B.Cu", 0.3), "oracle changed meaning"
+    assert obs.in_pad(ep[2], ep[3], 0.3), "in_pad is blind to a same-net pad"
+    # (38, 55) is open board between the key rows -- no pad of any net
+    assert not obs.in_pad(38.0, 55.0, 0.3), "in_pad sees a phantom"
 
 
 # ---------------------------------------------------------- chain driver
@@ -900,7 +924,8 @@ TESTS = [
     ("router: dump deterministic + MCP-shaped", test_dump_is_deterministic_and_mcp_shaped),
     ("fanout: 42 stubs two ranks", test_fanout_produces_42_stubs_two_ranks),
     ("fanout: stubs clear neighbours", test_fanout_stub_clears_neighbour_pads),
-    ("fanout: thermal grid", test_thermal_grid_is_nine_gnd_vias_inside_the_pad),
+    ("fanout: EP grounded from outside", test_ep_is_grounded_from_outside_the_pad),
+    ("engine: in_pad sees own-net pads", test_in_pad_sees_the_vias_own_net),
     ("driver: chain connects pads", test_route_chain_connects_two_real_pads),
     ("driver: layer restriction", test_route_chain_respects_layer_restriction),
     ("driver: failure -> worklist", test_route_chain_failure_lands_on_worklist),

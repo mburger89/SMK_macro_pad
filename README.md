@@ -439,7 +439,7 @@ The router never touches the board file in place. It computes, self-checks
 (gate A: full connectivity per net from its own geometry, NPTH/courtyard
 clearances), and emits to a *copy* (`--emit-file`) or a JSON dump
 (`--json`). The run is deterministic — two computes produce byte-identical
-dumps (1516 segments, 253 vias).
+dumps (1522 segments, 248 vias).
 
 **Straightening.** The A* walks a 0.1mm grid in eight directions, so every
 line that is not exactly 0/45/90/135° arrived as an alternating staircase —
@@ -489,6 +489,29 @@ silkscreen) and `starved_thermal`, down from 8 to 4 with the straightening.
 **Dangling copper is gone entirely** — `track_dangling`, `via_dangling` and
 `copper_sliver` all read zero, where the first routed board carried 5, 3
 and 1.
+
+**Grounding U1's exposed pad without a via in it.** The RP2040's exposed
+pad is the die's primary ground and its only thermal path, and it sits in
+the middle of the QFN where no copper can leave laterally — so it used to
+take a 3×3 grid of vias dropped straight into the pad. Nine holes in a
+3.2 mm pad is the one case on this board that genuinely forces
+filled-and-capped vias at the fab, which is a process nobody wants to pay
+for. The holes moved out instead: the ring between the pad edge and the pad
+row is 1.75 mm of clear board on all four sides, which takes a 0.6 mm via
+and its clearance with room to spare, and each via gets a short stub back to
+the pad. Positions are searched, not fixed, and `_ep_ground` runs last in
+the fanout so it sees every hand-placed escape — a via guessed earlier lands
+in the lane the RM2_ON jumper needs, and `CS_VIA_WINDOW` holds RM2_CS's only
+via sites open against the same hazard. Four vias land; the pad keeps its
+ground and its thermal path.
+
+The rest of the board still has 88 vias sitting in pads, all of them 0.6 mm
+holes in small SMD pads rather than a thermal pad, and all of them from the
+router placing a via wherever it liked on its own net — `Obstacles` exempts
+same-net copper from the clearance oracle by design, so a via never saw
+them. `Obstacles.in_pad` is the second opinion that does; eliminating the
+remaining 88 is unfinished work, and needs vias smaller than the single
+0.6 mm size the board uses everywhere.
 
 **Pruning.** Those were not stray mistakes, they were the reservations.
 The escapes and matrix corridors are committed *by construction* — more of

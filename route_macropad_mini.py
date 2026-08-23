@@ -59,7 +59,20 @@ class Plan:
 U1_CENTER = (65.5, 37.185)
 STUB_LEN = (0.4, 0.8)          # rank 0, rank 1 -- keeps adjacent 0.6mm vias apart
 PAD_TIP_OFFSET = 0.3           # pad centre -> outer tip, along the face normal
-THERMAL_STEP = 1.2             # 3x3 GND via grid inside the 5x5mm thermal pad
+EP_HALF = 1.6                  # U1's exposed pad is 3.2mm square
+EP_VIA_TARGET = 8              # ground/thermal vias to land around it
+EP_VIA_OUT = (0.6, 0.75, 0.9, 1.05)    # tried in order, out from the pad edge
+                                       # -- nearest first, so a blocked site
+                                       # slides toward the pad and never out
+                                       # into the pad row's own working lane
+EP_VIA_ALONG = (0.0, 0.7, -0.7, 1.4, -1.4, 0.35, -0.35, 1.05, -1.05)
+# RM2_CS's only dynamic via sites sit at (62.9-63.3, 37.2-37.8) -- see the
+# RM2_ON jumper note in escape_fanout, which is routed the way it is
+# specifically to keep them legal. They are empty board when _ep_ground
+# runs, so nothing stops it taking them and nothing but this says it must
+# not; CS then has no exit at all. Grown by a via's radius, its clearance
+# and half an escape width, which is the room CS actually needs.
+CS_VIA_WINDOW = (62.275, 36.575, 63.925, 38.425)
 # Per-pin stub length, overriding the rank -- for U1 pins whose rank-length
 # radial stub leaves them in a lane that phase_critical then closes behind
 # them. Measured both ways: a flood fill from each of these tips reaches
@@ -478,6 +491,61 @@ def _seg_seg_dist(a, b, c, d):
                hn.seg_pt_dist(a[0], a[1], b[0], b[1], c[0], c[1]),
                hn.seg_pt_dist(a[0], a[1], b[0], b[1], d[0], d[1]))
 
+def _ep_ground(board, plan):
+    """Ground U1's exposed pad from OUTSIDE it.
+
+    The RP2040's exposed pad is the die's primary ground and its only
+    thermal path, and it sits in the middle of the QFN where no copper can
+    leave laterally -- which is why this was a 3x3 via grid dropped straight
+    into the pad. Via-in-pad is a fab process: the holes have to be filled
+    and capped to leave a flat, solderable pad, and on a 3.2mm pad with nine
+    of them that is the one case on this board that really forces it. So the
+    holes move out. The ring between the pad edge and the pad row is 1.75mm
+    of clear board on all four sides, which takes a 0.6mm via and its 0.2mm
+    clearance with room to spare, and each via gets a short B.Cu trace back
+    to the pad edge.
+
+    Positions are searched rather than fixed, and this runs last in the
+    fanout so it sees every hand-placed escape: the ring is narrow and a via
+    guessed earlier lands in the lane the RM2_ON jumper needs (measured).
+    CS_VIA_WINDOW is held open for the same reason.
+    """
+    cx, cy = U1_CENTER
+    obs = hn.Obstacles(board, "GND")
+    segs, vias = [], []
+    for ux, uy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
+        on_side = 0
+        for along in EP_VIA_ALONG:
+            if on_side >= 3 or len(vias) >= EP_VIA_TARGET:
+                break
+            for out in EP_VIA_OUT:
+                vx = cx + ux * (EP_HALF + out) + (along if uy else 0.0)
+                vy = cy + uy * (EP_HALF + out) + (along if ux else 0.0)
+                ex = cx + ux * EP_HALF + (along if uy else 0.0)
+                ey = cy + uy * EP_HALF + (along if ux else 0.0)
+                if (CS_VIA_WINDOW[0] <= vx <= CS_VIA_WINDOW[2]
+                        and CS_VIA_WINDOW[1] <= vy <= CS_VIA_WINDOW[3]):
+                    continue
+                if obs.in_pad(vx, vy, hn.VIA_DIA / 2 + 0.05):
+                    continue
+                if not all(obs.clear(vx, vy, L, hn.VIA_DIA / 2)
+                           for L in hn.COPPER):
+                    continue
+                if any(math.hypot(vx - x, vy - y) < 0.6 for _n, x, y in vias):
+                    continue
+                if not hn.chord_clear(obs, "B.Cu", W_STUB, ex, ey, vx, vy,
+                                      bbox=board.bbox):
+                    continue
+                vias.append(("GND", vx, vy))
+                segs.append(("GND", "B.Cu", ex, ey, vx, vy, W_STUB))
+                on_side += 1
+                break
+    assert len(vias) >= 4, f"only {len(vias)} GND vias reached U1's pad"
+    hn.log(f"_ep_ground: {len(vias)} GND vias around U1's exposed pad "
+           f"(none inside it)")
+    plan.commit(board, segs, vias)
+
+
 def escape_fanout(board, plan):
     """Commit escapes for every used U1 pin plus the thermal via grid.
     Returns {pin_number: (x, y)} -- the outer end of each pin's escape, which
@@ -593,10 +661,8 @@ def escape_fanout(board, plan):
         tips[pin] = pts[-1]
     plan.commit(board, esegs, evias)
 
-    vias = [("GND", cx + dx, cy + dy)
-            for dx in (-THERMAL_STEP, 0, THERMAL_STEP)
-            for dy in (-THERMAL_STEP, 0, THERMAL_STEP)]
-    plan.commit(board, [], vias)
+    # U1's exposed pad is grounded at the END of this function, from
+    # outside the pad -- see _ep_ground.
 
     # N/S/W pins whose lane phase_critical closes behind them (see
     # POCKET_VIA_PINS): claim the via now, while the lane is still open.
@@ -937,6 +1003,8 @@ def escape_fanout(board, plan):
     assert all(fobs.clear(fb1_1[2], fb1_1[3], L, hn.VIA_DIA / 2)
                for L in hn.COPPER), "FB1.1 via-in-pad blocked"
     plan.commit(board, [], [("+3V3", fb1_1[2], fb1_1[3])])
+
+    _ep_ground(board, plan)
 
     return tips
 
