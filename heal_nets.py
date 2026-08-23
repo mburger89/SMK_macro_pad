@@ -51,6 +51,23 @@ COPPER = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
 CLEARANCE = 0.2
 EDGE_CLEAR = 0.3    # copper to board outline (JLCPCB: >= 0.2, 0.3 safe)
 VIA_DIA, VIA_DRILL = 0.6, 0.3
+# Smaller vias for pockets a 0.6mm barrel cannot fit. Every pair here keeps
+# a 0.15mm annular ring, which is JLCPCB's ABSOLUTE minimum for 1oz
+# multilayer (0.20 recommended) -- the same ring the default 0.6/0.3 via
+# already runs at. 0.2mm is their standard minimum via drill; below that
+# (0.15mm) is a costed option, and a 0.25/0.15 via would be a 0.05mm ring,
+# a third of what they will accept. So the barrel shrinks by 0.1mm, not the
+# 0.25mm a naive reading of "min via 0.25mm" suggests.
+VIA_DRILLS = {0.6: 0.3, 0.55: 0.25, 0.5: 0.2}
+
+
+def drill_for(dia):
+    """The drill this via diameter is paired with."""
+    if dia in VIA_DRILLS:
+        return VIA_DRILLS[dia]
+    # anything else: the largest drill that still leaves a 0.15mm ring
+    return round(max([d for d in VIA_DRILLS.values() if (dia - d) / 2 >= 0.15]
+                     or [min(VIA_DRILLS.values())]), 3)
 VIA_COST = 12.0          # in grid steps -- discourages gratuitous layer changes
 DEFAULT_WIDTH = 0.15
 
@@ -187,10 +204,12 @@ class Board:
                 f'\t(segment\n\t\t(start {x1:g} {y1:g})\n\t\t(end {x2:g} {y2:g})\n'
                 f'\t\t(width {w:g})\n\t\t(layer "{layer}")\n\t\t(net "{net}")\n'
                 f'\t\t(uuid "{_uuid.uuid4()}")\n\t)\n')
-        for net, x, y in new_vias:
+        for v in new_vias:
+            net, x, y = v[0], v[1], v[2]
+            dia = v[3] if len(v) > 3 else VIA_DIA
             chunks.append(
-                f'\t(via\n\t\t(at {x:g} {y:g})\n\t\t(size {VIA_DIA:g})\n'
-                f'\t\t(drill {VIA_DRILL:g})\n\t\t(layers "F.Cu" "B.Cu")\n'
+                f'\t(via\n\t\t(at {x:g} {y:g})\n\t\t(size {dia:g})\n'
+                f'\t\t(drill {drill_for(dia):g})\n\t\t(layers "F.Cu" "B.Cu")\n'
                 f'\t\t(net "{net}")\n\t\t(uuid "{_uuid.uuid4()}")\n\t)\n')
         if not chunks:
             return False
@@ -418,7 +437,7 @@ class Obstacles:
 
 # ------------------------------------------------------------------ A* -----
 def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
-          allowed_layers=None):
+          allowed_layers=None, via_dia=None):
     """A* from any point in `src` to any point in `dst`. Returns (segs, vias).
 
     `allowed_layers` restricts which copper layers the path may STEP on and
@@ -430,6 +449,7 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
     net cut a corner through a channel a later net still needs.
     """
     own_vias = [(v[1], v[2]) for v in board.vias if v[0] == net]
+    vdia = VIA_DIA if via_dia is None else via_dia
     allowed = set(range(len(COPPER))) if allowed_layers is None \
         else {COPPER.index(L) for L in allowed_layers}
     halo = width / 2.0
@@ -443,10 +463,10 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
         board.bbox[1] + EDGE_CLEAR + halo
     ebx1, eby1 = board.bbox[2] - EDGE_CLEAR - halo, \
         board.bbox[3] - EDGE_CLEAR - halo
-    vbx0, vby0 = board.bbox[0] + EDGE_CLEAR + VIA_DIA / 2, \
-        board.bbox[1] + EDGE_CLEAR + VIA_DIA / 2
-    vbx1, vby1 = board.bbox[2] - EDGE_CLEAR - VIA_DIA / 2, \
-        board.bbox[3] - EDGE_CLEAR - VIA_DIA / 2
+    vbx0, vby0 = board.bbox[0] + EDGE_CLEAR + vdia / 2, \
+        board.bbox[1] + EDGE_CLEAR + vdia / 2
+    vbx1, vby1 = board.bbox[2] - EDGE_CLEAR - vdia / 2, \
+        board.bbox[3] - EDGE_CLEAR - vdia / 2
 
     def ok(ix, iy, li):
         if li not in allowed:
@@ -509,7 +529,7 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
                 path.append(n)
                 n = came[n]
             path.reverse()
-            return _emit(path, net, width)
+            return _emit(path, net, width, vdia)
         ix, iy, li = cur
         for dx, dy, c in STEPS:
             nx, ny = ix + dx, iy + dy
@@ -538,7 +558,7 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
                     vby0 <= iy * GRID <= vby1):
                 continue
             # A via must clear foreign copper on EVERY layer it passes.
-            if not all(obs.clear(ix * GRID, iy * GRID, COPPER[k], VIA_DIA / 2)
+            if not all(obs.clear(ix * GRID, iy * GRID, COPPER[k], vdia / 2)
                        for k in range(len(COPPER))):
                 continue
             # ...and keep hole-to-hole distance from the net's OWN vias too
@@ -555,14 +575,14 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
     return None
 
 
-def _emit(path, net, width):
+def _emit(path, net, width, vdia=VIA_DIA):
     """Collapse a grid path into straight runs + vias."""
     segs, vias = [], []
     run = [path[0]]
     for node in path[1:]:
         if node[2] != run[-1][2]:                       # layer change -> via
             _flush(run, segs, net, width)
-            vias.append((net, run[-1][0] * GRID, run[-1][1] * GRID))
+            vias.append((net, run[-1][0] * GRID, run[-1][1] * GRID, vdia))
             run = [node]
             continue
         if len(run) >= 2:

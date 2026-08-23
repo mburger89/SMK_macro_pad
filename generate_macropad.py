@@ -1767,7 +1767,7 @@ def check_fab_limits():
             f"{len(DIFF_PAIRS)} diff-pair preset(s) -- all clear JLCPCB "
             f"multilayer/1oz minimums")
 
-def build_pro():
+def build_pro(min_hole=0.3):
     return json.dumps({
         "board": {
             "3dviewports": [],
@@ -1787,7 +1787,13 @@ def build_pro():
                     "min_hole_clearance": 0.20,
                     "min_hole_to_hole": 0.25,      # JLC floor is 0.20; keep margin
                     "min_track_width": JLC["min_track_width"],
-                    "min_through_hole_diameter": 0.3,
+                    # Vias and component holes share this rule in KiCad.
+                    # 0.3 is this project's own conservative floor, not a fab
+                    # limit: JLCPCB's standard multilayer minimum via drill is
+                    # 0.2mm (0.15mm exists but is a costed option). A board
+                    # that uses smaller barrels to keep vias out of pads has
+                    # to say so -- see the mini.
+                    "min_through_hole_diameter": min_hole,
                     "min_via_diameter": JLC["min_via_diameter"],
                     # KiCad's own default here is 0.10mm, which is BELOW
                     # JLCPCB's 0.15mm multilayer/1oz annular minimum -- left

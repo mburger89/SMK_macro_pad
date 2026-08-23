@@ -1049,7 +1049,11 @@ def main():
     print(gm.check_fab_limits())
     sch = gm.build_schematic()         # identical circuit, reused verbatim
     pcb = build_pcb()
-    pro = gm.build_pro()
+    # 0.2mm holes: the mini uses 0.5mm/0.2mm and 0.55mm/0.25mm vias in the
+    # pockets where a 0.6mm barrel will not fit beside a pad, rather than
+    # dropping the via into the pad. Each keeps JLCPCB's 0.15mm annular
+    # minimum; 0.2mm is their standard multilayer drill floor.
+    pro = gm.build_pro(min_hole=0.2)
     dru = gm.build_dru(0.15)
     for name, content in [(f"{PROJ}.kicad_sch", sch), (f"{PROJ}.kicad_pcb", pcb),
                           (f"{PROJ}.kicad_pro", pro), (f"{PROJ}.kicad_dru", dru)]:

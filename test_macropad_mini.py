@@ -747,7 +747,7 @@ def test_ep_is_grounded_from_outside_the_pad():
     b = rt.load_board(_unrouted_board()); plan = rt.Plan()
     rt.escape_fanout(b, plan)
     ep = [p for p in b.pads if p[7] == "U1" and p[8] == "57"][0]
-    ring = [(x, y) for n, x, y in plan.vias if n == "GND"
+    ring = [(x, y) for n, x, y, _d in plan.vias if n == "GND"
             and max(abs(x - ep[2]), abs(y - ep[3])) <= rt.EP_HALF + 1.75]
     assert len(ring) >= 4, f"only {len(ring)} GND vias reached the pad"
     for x, y in ring:
@@ -757,6 +757,31 @@ def test_ep_is_grounded_from_outside_the_pad():
                        math.hypot(s[4] - x, s[5] - y)) < 0.01
                    for s in plan.segs if s[0] == "GND"), \
             f"via ({x},{y}) has no stub back to the pad"
+
+def test_via_sizes_all_keep_the_annular_minimum():
+    # Every barrel the router may use has to keep JLCPCB's 0.15mm absolute
+    # annular ring for 1oz multilayer. A 0.35/0.2 via looks tempting in a
+    # tight pocket and is half that -- the ladder must not grow one.
+    for dia in rt.GND_VIA_SIZES:
+        drill = hn.drill_for(dia)
+        assert (dia - drill) / 2 >= 0.1499, \
+            f"{dia}mm via on a {drill}mm drill is a {(dia-drill)/2}mm ring"
+        assert drill >= 0.2, f"{drill}mm drill is below JLCPCB's standard 0.2"
+    assert rt.GND_VIA_SIZES[0] == hn.VIA_DIA, "widest must be the default"
+    assert list(rt.GND_VIA_SIZES) == sorted(rt.GND_VIA_SIZES, reverse=True), \
+        "sizes must be tried widest first"
+
+def test_plan_via_defaults_to_the_full_barrel():
+    # Call sites that do not care pass (net, x, y) and must get 0.6mm.
+    b = _mini_board()
+    plan = rt.Plan()
+    plan.commit(b, [], [("GND", 30.0, 60.0), ("GND", 32.0, 60.0, 0.5)])
+    assert plan.vias == [("GND", 30.0, 60.0, hn.VIA_DIA),
+                         ("GND", 32.0, 60.0, 0.5)], plan.vias
+    assert b.vias[-2:] == plan.vias, "board and plan disagree on via size"
+    d = plan.dump()["vias"]
+    assert d[0]["diameter_mm"] == hn.VIA_DIA and d[0]["drill_mm"] == 0.3
+    assert d[1]["diameter_mm"] == 0.5 and d[1]["drill_mm"] == 0.2
 
 def test_in_pad_sees_the_vias_own_net():
     # The clearance oracle exempts same-net copper by design, so a via would
@@ -925,6 +950,8 @@ TESTS = [
     ("fanout: 42 stubs two ranks", test_fanout_produces_42_stubs_two_ranks),
     ("fanout: stubs clear neighbours", test_fanout_stub_clears_neighbour_pads),
     ("fanout: EP grounded from outside", test_ep_is_grounded_from_outside_the_pad),
+    ("engine: via sizes keep annular min", test_via_sizes_all_keep_the_annular_minimum),
+    ("plan: via size defaults + dump", test_plan_via_defaults_to_the_full_barrel),
     ("engine: in_pad sees own-net pads", test_in_pad_sees_the_vias_own_net),
     ("driver: chain connects pads", test_route_chain_connects_two_real_pads),
     ("driver: layer restriction", test_route_chain_respects_layer_restriction),

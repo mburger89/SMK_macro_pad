@@ -439,7 +439,7 @@ The router never touches the board file in place. It computes, self-checks
 (gate A: full connectivity per net from its own geometry, NPTH/courtyard
 clearances), and emits to a *copy* (`--emit-file`) or a JSON dump
 (`--json`). The run is deterministic — two computes produce byte-identical
-dumps (1522 segments, 248 vias).
+dumps (1538 segments, 252 vias).
 
 **Straightening.** The A* walks a 0.1mm grid in eight directions, so every
 line that is not exactly 0/45/90/135° arrived as an alternating staircase —
@@ -505,13 +505,41 @@ in the lane the RM2_ON jumper needs, and `CS_VIA_WINDOW` holds RM2_CS's only
 via sites open against the same hazard. Four vias land; the pad keeps its
 ground and its thermal path.
 
-The rest of the board still has 88 vias sitting in pads, all of them 0.6 mm
-holes in small SMD pads rather than a thermal pad, and all of them from the
-router placing a via wherever it liked on its own net — `Obstacles` exempts
-same-net copper from the clearance oracle by design, so a via never saw
-them. `Obstacles.in_pad` is the second opinion that does; eliminating the
-remaining 88 is unfinished work, and needs vias smaller than the single
-0.6 mm size the board uses everywhere.
+**Vias out of the other pads, and how small a via may be.** The GND
+stitching used to look for its via at r=0 — the pad centre — because that is
+the easiest place to find one. It now spirals *outward* first and only drops
+into the pad when nothing outside works and no jumper reaches a neighbour;
+the fallback is logged by name, so the count is never a surprise. Where a
+0.6 mm barrel will not fit beside a pad it tries 0.55 mm and 0.5 mm, nearest
+site first, because a short stub beats a wide barrel. That took GND's
+via-in-pad count from 41 to 4 and the board's from 97 to 60.
+
+The size ladder stops at 0.5 mm and that limit is worth recording, because
+the obvious reading of JLCPCB's capability table is wrong. "Minimum via
+0.25 mm on a 0.15 mm hole" is real but it is a *costed* option, and it
+implies a 0.05 mm annular ring — a third of the **0.15 mm absolute minimum**
+they publish for 1 oz multilayer (0.20 mm recommended). Holding that ring
+with their standard 0.2 mm drill floor gives exactly three barrels —
+0.6/0.3, 0.55/0.25, 0.5/0.2 — so a via can shed 0.1 mm of diameter, not the
+0.35 mm the table appears to offer. A test pins the ladder to those limits.
+This is why the mini's project file sets `min_through_hole_diameter` to
+0.2 mm (`build_pro(min_hole=…)`, main board unchanged at 0.3 mm): the old
+0.3 mm was this project's own conservatism, not a fab limit.
+
+Two bugs surfaced with it, both harmless until the spiral started walking
+outward: `phase_gnd` never checked the board edge (it placed copper 0.064 mm
+from the rim), and its hole-to-hole check consulted a local list the jumper
+fallback never appends to, so two vias landed 0.03 mm apart. Both now check
+every GND via on the board, drill to drill.
+
+The 60 that remain are A\* -placed vias on signal and power nets. Removing
+them needs the router to refuse via-in-pad outright, which does not yet
+converge — and the smaller barrels will not rescue the FB1/C6 pocket, where
+the pad sits in a 0.835 mm slot between two escape lanes and needs 1.125 mm.
+Moving GND vias out also cost seven starved-thermal warnings (4 → 11): those
+pads now reach the pour through a stub and resolve one spoke where they used
+to resolve two. Connected, just narrower — a fair trade against 37 holes that
+would otherwise need filling and capping.
 
 **Pruning.** Those were not stray mistakes, they were the reservations.
 The escapes and matrix corridors are committed *by construction* — more of

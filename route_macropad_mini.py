@@ -13,6 +13,11 @@ import heal_nets as hn
 BOARD_PATH = "smk_macropad_mini/smk_macropad_mini.kicad_pcb"
 SIGNAL_LAYERS = ["F.Cu", "In2.Cu", "B.Cu"]     # In1.Cu is the GND plane
 W_STUB, W_SIG = 0.15, 0.25
+# Via barrels a GND stitch may use, widest first. The small ones exist for
+# pads whose neighbourhood is already committed copper -- see phase_gnd.
+# Each keeps JLCPCB's 0.15mm absolute annular minimum, so the barrel can
+# only shed 0.1mm before the drill has to go below their standard 0.2mm.
+GND_VIA_SIZES = (0.6, 0.55, 0.5)
 MATRIX_ROW_ORDER = (3, 2, 1, 0)
 MATRIX_COL_ORDER = (3, 2, 1, 0)
 W_POWER = {"+3V3": (0.6, 0.4), "VSYS": (0.6, 0.4),
@@ -38,19 +43,29 @@ class Plan:
     def __init__(self):
         self.segs, self.vias = [], []
         self.worklist = []
+    @staticmethod
+    def _via(v):
+        """Normalise a via to (net, x, y, diameter).
+
+        Call sites may give (net, x, y) and mean the default barrel; the
+        pockets that need a smaller one say so explicitly.
+        """
+        return (v[0], v[1], v[2], v[3] if len(v) > 3 else hn.VIA_DIA)
+
     def commit(self, board, segs, vias):
-        self.segs += list(segs); self.vias += list(vias)
+        vias = [self._via(v) for v in vias]
+        self.segs += list(segs); self.vias += vias
         board.segs += list(segs)
-        board.vias += [(n, x, y, hn.VIA_DIA) for n, x, y in vias]
+        board.vias += vias
     def dump(self):
         return {
             "segments": [{"start_x_mm": x1, "start_y_mm": y1,
                           "end_x_mm": x2, "end_y_mm": y2,
                           "layer": L, "width_mm": w, "net": n}
                          for n, L, x1, y1, x2, y2, w in self.segs],
-            "vias": [{"x_mm": x, "y_mm": y, "diameter_mm": hn.VIA_DIA,
-                      "drill_mm": hn.VIA_DRILL, "net": n}
-                     for n, x, y in self.vias]}
+            "vias": [{"x_mm": x, "y_mm": y, "diameter_mm": d,
+                      "drill_mm": hn.drill_for(d), "net": n}
+                     for n, x, y, d in self.vias]}
     def save_json(self, path):
         with open(path, "w") as f:
             json.dump(self.dump(), f, indent=1, sort_keys=True)
@@ -531,7 +546,8 @@ def _ep_ground(board, plan):
                 if not all(obs.clear(vx, vy, L, hn.VIA_DIA / 2)
                            for L in hn.COPPER):
                     continue
-                if any(math.hypot(vx - x, vy - y) < 0.6 for _n, x, y in vias):
+                if any(math.hypot(vx - x, vy - y) < 0.6
+                       for _n, x, y in vias):
                     continue
                 if not hn.chord_clear(obs, "B.Cu", W_STUB, ex, ey, vx, vy,
                                       bbox=board.bbox):
@@ -1090,7 +1106,7 @@ def net_points(board, plan, net):
         if n == net:
             pts.append((x1, y1, L))
             pts.append((x2, y2, L))
-    for n, x, y in plan.vias:
+    for n, x, y, _d in plan.vias:
         if n == net:
             for L in SIGNAL_LAYERS:
                 pts.append((x, y, L))
@@ -2494,6 +2510,10 @@ def phase_gnd(board, plan):
         obs = hn.Obstacles(board, "GND")
 
         def stub_clear(vx, vy):
+            m = hn.EDGE_CLEAR + W_STUB / 2
+            if not (board.bbox[0] + m <= vx <= board.bbox[2] - m
+                    and board.bbox[1] + m <= vy <= board.bbox[3] - m):
+                return False
             n = max(2, int(math.hypot(vx - px, vy - py) / hn.GRID))
             return all(obs.clear(px + (vx - px) * k / n,
                                  py + (vy - py) * k / n, layer, W_STUB / 2)
@@ -2516,33 +2536,65 @@ def phase_gnd(board, plan):
         out_ang = math.degrees(math.atan2(py - oy, px - ox))
         angles = sorted(range(0, 360, 10),
                         key=lambda d: abs((d - out_ang + 180) % 360 - 180))
-        placed = False
-        # r=0 and small in-pad offsets first: via-in-pad, for pads whose
-        # whole neighbourhood is committed copper (the FB1/C6 moat, the
-        # crystal nest, U4). A single inner-layer track under the pad
-        # centre is dodged by shifting the via toward a pad edge.
-        for r in [0.0, 0.2, 0.3, 0.4] + [x * 0.1 for x in range(5, 40)]:
-            for adeg in angles:
-                a = math.radians(adeg)
-                vx = round(px + r * math.cos(a), 3)
-                vy = round(py + r * math.sin(a), 3)
-                if not all(obs.clear(vx, vy, L, hn.VIA_DIA / 2)
-                           for L in hn.COPPER):
-                    continue
-                # hole-to-hole vs committed GND vias (own net: the
-                # clearance oracle excludes them)
-                if any(math.hypot(gx - vx, gy - vy) < 0.6
-                       for gx, gy in gnd_vias):
-                    continue
-                if not stub_clear(vx, vy):
-                    continue
-                plan.commit(board, [("GND", layer, px, py, vx, vy, W_STUB)],
-                            [("GND", vx, vy)])
-                gnd_vias.append((vx, vy))
-                placed = True
-                break
-            if placed:
-                break
+        def spiral(radii, allow_in_pad):
+            """Nearest spot a via fits, walking out from the pad.
+
+            Each site is tried at the full barrel first and then at the
+            smaller ones: a 0.35mm via needs 0.125mm less room on every
+            side than a 0.6mm one, which is the difference between fitting
+            beside a crowded pad and not. Proximity wins over size, because
+            a short stub beats a wide barrel.
+            """
+            for r in radii:
+                for adeg in angles:
+                    a = math.radians(adeg)
+                    vx = round(px + r * math.cos(a), 3)
+                    vy = round(py + r * math.sin(a), 3)
+                    if not allow_in_pad and obs.in_pad(vx, vy,
+                                                       hn.VIA_DIA / 2 + 0.05):
+                        continue
+                    if not stub_clear(vx, vy):
+                        continue
+                    for dia in GND_VIA_SIZES:
+                        if not allow_in_pad and obs.in_pad(vx, vy,
+                                                           dia / 2 + 0.05):
+                            continue
+                        if not all(obs.clear(vx, vy, L, dia / 2)
+                                   for L in hn.COPPER):
+                            continue
+                        # Board edge. Nothing checked this before, because
+                        # the spiral started at r=0 and never reached the
+                        # rim; walking outward from the pad, it does.
+                        m = hn.EDGE_CLEAR + dia / 2
+                        if not (board.bbox[0] + m <= vx <= board.bbox[2] - m
+                                and board.bbox[1] + m <= vy
+                                <= board.bbox[3] - m):
+                            continue
+                        # Hole to hole, drill to drill, against every GND
+                        # via on the board -- not a local list. The jumper
+                        # fallback below places vias through hn.route, which
+                        # never appended to that list, so a later spiral
+                        # could land on one (measured: two 0.03mm apart).
+                        if any(math.hypot(ov[1] - vx, ov[2] - vy)
+                               < (hn.drill_for(dia) + hn.drill_for(ov[3])) / 2
+                               + 0.25
+                               for ov in board.vias if ov[0] == "GND"):
+                            continue
+                        plan.commit(board,
+                                    [("GND", layer, px, py, vx, vy, W_STUB)],
+                                    [("GND", vx, vy, dia)])
+                        gnd_vias.append((vx, vy))
+                        if dia != hn.VIA_DIA:
+                            hn.log(f"phase_gnd: {p[7]}.{p[8]} took a "
+                                   f"{dia}mm via")
+                        return True
+            return False
+
+        # Outside the pad first. This used to start at r=0 -- a via dropped
+        # on the pad centre -- which is the cheapest thing to find and the
+        # most expensive thing to build: an in-pad hole has to be filled and
+        # capped at the fab before the pad is solderable.
+        placed = spiral([x * 0.1 for x in range(4, 40)], allow_in_pad=False)
         if not placed:
             # Routed-jumper fallback: the straight-stub spiral finds
             # nothing in a crowded neighbourhood (round 6: the cap-row
@@ -2564,6 +2616,14 @@ def phase_gnd(board, plan):
                 else:
                     plan.worklist[:] = [w for w in plan.worklist
                                         if w != ("GND", targets)]
+        if not placed:
+            # Last resort: the pour does NOT feed these pads (measured
+            # above), so the choice is an in-pad via or an unstitched GND
+            # pad. Logged by name so the count is never a surprise.
+            placed = spiral([0.0, 0.2, 0.3], allow_in_pad=True)
+            if placed:
+                hn.log(f"phase_gnd: {p[7]}.{p[8]} stitched IN-PAD "
+                       f"(nothing outside it, no jumper)")
         if not placed:
             plan.worklist.append(("GND", (p[7], p[8])))
 
@@ -2631,7 +2691,7 @@ def phase_prune(board, plan):
             if gone:
                 continue
             for k in sorted(live_v):
-                _n, vx, vy = plan.vias[k]
+                _n, vx, vy = plan.vias[k][:3]
                 reach = {plan.segs[j][1] for j in live_s
                          if hn.seg_pt_dist(plan.segs[j][2], plan.segs[j][3],
                                            plan.segs[j][4], plan.segs[j][5],
@@ -2663,7 +2723,7 @@ def phase_prune(board, plan):
     # (Order may differ from board.segs' own after phase_smooth regroups by
     # net; content is what anything downstream reads.)
     board.segs = list(plan.segs)
-    board.vias = [(n, x, y, hn.VIA_DIA) for n, x, y in plan.vias]
+    board.vias = list(plan.vias)
 
 
 def _pt(x, y):
@@ -2919,7 +2979,7 @@ def gate_a(board, plan):
             if worst - w / 2 < 0.19:
                 fails.append(f"NPTH {p[7]} vs {n} segment ({worst:.3f})")
                 break
-        for (n, x, y) in plan.vias:
+        for (n, x, y, _d) in plan.vias:
             if hn.rect_dist(x, y, p[2], p[3], p[4], p[5], p[6])                     - hn.VIA_DIA / 2 < 0.19:
                 fails.append(f"NPTH {p[7]} vs {n} via")
                 break
