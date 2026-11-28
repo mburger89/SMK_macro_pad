@@ -322,9 +322,13 @@ def _slayers(side, layers):
     return layers.replace("F.", "B.") if side == "B" else layers
 
 def _smodel(side):
-    """3D model kwargs that push the part through the board and flip it,
-    matching what fp_gateron already does for its back-mounted socket."""
-    return {"rotate": (0, 180, 0), "offset": (0, 0, -1.6)} if side == "B" else {}
+    """3D model kwargs for a part placed on side `side`.
+
+    Deliberately none for side B: KiCad already flips a back-side footprint's
+    model to the bottom face. The old (0,180,0)/-1.6 transform flipped it a
+    second time and drew every back part on the TOP surface (verified in
+    KiCad 10 renders; the untransformed SOD-123 diodes were always right)."""
+    return {}
 
 # ---- Gateron KS-33 hot-swap socket footprint (pads on back copper) --------
 def fp_gateron(ref, x, y, n_pad1, n_pad2, path_uuid):
@@ -348,11 +352,16 @@ def fp_gateron(ref, x, y, n_pad1, n_pad2, path_uuid):
                     '"B.Cu" "B.Paste" "B.Mask"', n_pad1))
     body.append(pad(2, "smd", "rect", 6.475, 5.75, 2.55, 2.55,
                     '"B.Cu" "B.Paste" "B.Mask"', n_pad2))
-    flip_rot = (0, 180, 0)
-    flip_off = (0, 0, -1.6)
-    body.append(model(f"{PROJ3D}/Gateron_KS-33.step", rotate=flip_rot, offset=flip_off))
-    body.append(model(f"{PROJ3D}/gateron_socket.wrl", scale=(2.54, 2.54, 2.54),
-                      rotate=flip_rot, offset=flip_off))
+    # Both models were checked against edge-on and bottom renders in KiCad 10.
+    # Switch: the STEP's lower housing reaches 3.0mm below its origin, so it
+    # is lifted 3.0mm further (-1.6 -> -4.6) to sit ON the top surface rather
+    # than poke 1.4mm out of the back. Socket: no z offset (it hangs 1.85mm
+    # below the back), and turned 180 deg about Z so its body lands south of
+    # the key centre, over the pads and leg holes, not north of it.
+    body.append(model(f"{PROJ3D}/Gateron_KS-33.step",
+                      rotate=(0, 180, 0), offset=(0, 0, -4.6)))
+    body.append(model(f"{PROJ3D}/gateron_socket.wrl", scale=(1, 1, 1),
+                      rotate=(0, 180, 180), offset=(0, 0, 0)))
     return s + "\n".join(body) + "\n  )\n"
 
 # ---- SOD-123 diode on the back --------------------------------------------
@@ -399,7 +408,7 @@ def fp_usbc(ref, x, y, rot, path_uuid, padnet):
     b.append(fpline(-4.7, 2.0, -4.7, 3.9, "F.SilkS"))
     b.append(fpline(4.7, 2.0, 4.7, 3.9, "F.SilkS"))
     b.append(fpline(-4.7, 3.9, 4.7, 3.9, "F.SilkS"))
-    b.append(model(f"{PROJ3D}/usb_c_hro.wrl", scale=(2.54, 2.54, 2.54)))
+    b.append(model(f"{PROJ3D}/usb_c_hro.wrl", scale=(1, 1, 1)))
     return s + "\n".join(b) + "\n  )\n"
 
 # ---- small generic packages ------------------------------------------------
@@ -496,7 +505,7 @@ def fp_jst_sh(ref, x, y, rot, path_uuid, n1, n2):
     plus += '      (effects (font (size 1 1) (thickness 0.15)) (justify mirror)))'
     b.append(plus % NU("jsttxt", ref))
     b.append(fprect(-2.9, -3.28, 2.9, 3.28, "B.CrtYd", 0.05))
-    b.append(model(f"{PROJ3D}/jst_sh_2p.wrl", scale=(2.54, 2.54, 2.54)))
+    b.append(model(f"{PROJ3D}/jst_sh_2p.wrl", scale=(1, 1, 1)))
     return s + "\n".join(b) + "\n  )\n"
 
 def fp_slide(ref, x, y, rot, path_uuid, pinnet):
@@ -515,7 +524,7 @@ def fp_slide(ref, x, y, rot, path_uuid, pinnet):
     b.append(fpline(-0.5, -2.2, 0, -2.6, "F.SilkS"))
     b.append(fpline(0.5, -2.2, 0, -2.6, "F.SilkS"))
     b.append(fprect(-5.3, -2.9, 5.3, 3.1, "F.CrtYd", 0.05))
-    b.append(model(f"{PROJ3D}/slide_msk12c02.wrl", scale=(2.54, 2.54, 2.54)))
+    b.append(model(f"{PROJ3D}/slide_msk12c02.wrl", scale=(1, 1, 1)))
     return s + "\n".join(b) + "\n  )\n"
 
 def fp_btn6mm(ref, val, x, y, rot, path_uuid, n1, n2, side="F"):
@@ -529,7 +538,10 @@ def fp_btn6mm(ref, val, x, y, rot, path_uuid, n1, n2, side="F"):
                  f'(layers "*.Cu" "*.Mask") {net(n1)} (uuid "{NU("btn1",ref,px)}"))')
         b.append(f'    (pad "2" thru_hole circle (at {px:g} 2.25 {rot:g}) (size 2 2) (drill 1.05) '
                  f'(layers "*.Cu" "*.Mask") {net(n2)} (uuid "{NU("btn2",ref,px)}"))')
-    b.append(fprect(-3.0, -3.0, 3.0, 3.0, side + ".SilkS", 0.15))
+    # outline segments gapped around the pad field (keeps silk off pad copper)
+    for (x1, y1, x2, y2) in ((-1.9, -3, 1.9, -3), (-1.9, 3, 1.9, 3),
+                             (-3, -0.75, -3, 0.75), (3, -0.75, 3, 0.75)):
+        b.append(fpline(x1, y1, x2, y2, side + ".SilkS", 0.15))
     b.append(fprect(-3.0, -3.0, 3.0, 3.0, side + ".Fab"))
     b.append(fprect(-4.4, -3.5, 4.4, 3.5, side + ".CrtYd", 0.05))
     b.append(model(f"{KICAD3D}/Button_Switch_THT.3dshapes/SW_PUSH_6mm.step"))

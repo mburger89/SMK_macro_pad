@@ -27,7 +27,7 @@
     (fp_rect (start -5.3 -2.9) (end 5.3 3.1) (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd") (uuid "faeae0f6-2526-56ef-9e56-160b6c094be7"))
     (model "${KIPRJMOD}/3dmodels/slide_msk12c02.wrl"
       (offset (xyz 0 0 0))
-      (scale (xyz 2.54 2.54 2.54))
+      (scale (xyz 1 1 1))
       (rotate (xyz 0 0 0))
     )
   )

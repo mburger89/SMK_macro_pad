@@ -27,7 +27,7 @@
     (fp_rect (start -2.9 -3.28) (end 2.9 3.28) (stroke (width 0.05) (type solid)) (fill none) (layer "B.CrtYd") (uuid "2089d980-b992-570c-ae29-fea0e7bed61c"))
     (model "${KIPRJMOD}/3dmodels/jst_sh_2p.wrl"
       (offset (xyz 0 0 0))
-      (scale (xyz 2.54 2.54 2.54))
+      (scale (xyz 1 1 1))
       (rotate (xyz 0 0 0))
     )
   )

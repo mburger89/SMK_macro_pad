@@ -43,7 +43,7 @@
     (fp_line (start -4.7 3.9) (end 4.7 3.9) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "f13adc50-bdde-5e66-a115-95187fa927c0"))
     (model "${KIPRJMOD}/3dmodels/usb_c_hro.wrl"
       (offset (xyz 0 0 0))
-      (scale (xyz 2.54 2.54 2.54))
+      (scale (xyz 1 1 1))
       (rotate (xyz 0 0 0))
     )
   )

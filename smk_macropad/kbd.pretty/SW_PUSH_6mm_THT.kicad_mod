@@ -18,7 +18,10 @@
     (pad "2" thru_hole circle (at -3.25 2.25 0) (size 2 2) (drill 1.05) (layers "*.Cu" "*.Mask")  (uuid "8968a60b-0a1c-5aa1-8181-a3a404659c0b"))
     (pad "1" thru_hole circle (at 3.25 -2.25 0) (size 2 2) (drill 1.05) (layers "*.Cu" "*.Mask")  (uuid "7ebc2c58-855c-565e-a86e-1a0f9bb9c357"))
     (pad "2" thru_hole circle (at 3.25 2.25 0) (size 2 2) (drill 1.05) (layers "*.Cu" "*.Mask")  (uuid "5c6ecb80-b7be-57fa-8e1d-546bc55832f6"))
-    (fp_rect (start -3 -3) (end 3 3) (stroke (width 0.15) (type solid)) (fill none) (layer "F.SilkS") (uuid "825ebade-7f92-5d82-a7a4-7fa60b26e261"))
+    (fp_line (start -1.9 -3) (end 1.9 -3) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "fce93866-818f-5d03-b4b2-35b557fdbc74"))
+    (fp_line (start -1.9 3) (end 1.9 3) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "f3ed4247-07bd-5a18-8092-96258d399a9f"))
+    (fp_line (start -3 -0.75) (end -3 0.75) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "c8a4568e-bce9-5613-a5ce-722aef125e86"))
+    (fp_line (start 3 -0.75) (end 3 0.75) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "17ff3139-607c-5e1d-8d77-da9ab3d002a3"))
     (fp_rect (start -3 -3) (end 3 3) (stroke (width 0.1) (type solid)) (fill none) (layer "F.Fab") (uuid "8877f7ef-5003-534b-ab4d-788abf3ad4f4"))
     (fp_rect (start -4.4 -3.5) (end 4.4 3.5) (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd") (uuid "fb82c707-095b-52cf-b352-75043dca3fa6"))
     (model "/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels/Button_Switch_THT.3dshapes/SW_PUSH_6mm.step"
