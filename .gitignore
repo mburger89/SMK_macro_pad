@@ -35,3 +35,4 @@ smk_macropad/analysis/*/
 
 # heal_nets.py intermediate output -- the healed board is installed in place
 *.healed.kicad_pcb
+smk_macropad_mini/fab/

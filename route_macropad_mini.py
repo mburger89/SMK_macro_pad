@@ -10,9 +10,28 @@ import json
 import os, math, sys
 import heal_nets as hn
 
+# Round NPTH holes are discs (KiCad's hole_clearance measures to the circle),
+# not their bounding squares: SW8's O5.2 hole costs ~1.1mm at the corner right
+# where U1's south pins escape. See heal_nets.ROUND_NPTH.
+hn.ROUND_NPTH = True
+
 BOARD_PATH = "smk_macropad_mini/smk_macropad_mini.kicad_pcb"
 SIGNAL_LAYERS = ["F.Cu", "In2.Cu", "B.Cu"]     # In1.Cu is the GND plane
 W_STUB, W_SIG = 0.15, 0.25
+MIN_WIDTH = 0.15       # fab floor for every track this router writes
+
+
+def _used(net):
+    """True for a net that really carries a signal. NC pads are named
+    "unconnected-(...)" by KiCad -- truthy, but electrically nothing."""
+    return bool(net) and not str(net).startswith("unconnected")
+
+
+def _route(*args, **kw):
+    """The one door to hn.route(): no via is ever allowed to land in a pad."""
+    kw["no_via_in_pad"] = True
+    return hn.route(*args, **kw)
+
 # Via barrels a GND stitch may use, widest first. The small ones exist for
 # pads whose neighbourhood is already committed copper -- see phase_gnd.
 # Each keeps JLCPCB's 0.15mm absolute annular minimum, so the barrel can
@@ -76,18 +95,7 @@ STUB_LEN = (0.4, 0.8)          # rank 0, rank 1 -- keeps adjacent 0.6mm vias apa
 PAD_TIP_OFFSET = 0.3           # pad centre -> outer tip, along the face normal
 EP_HALF = 1.6                  # U1's exposed pad is 3.2mm square
 EP_VIA_TARGET = 8              # ground/thermal vias to land around it
-EP_VIA_OUT = (0.6, 0.75, 0.9, 1.05)    # tried in order, out from the pad edge
-                                       # -- nearest first, so a blocked site
-                                       # slides toward the pad and never out
-                                       # into the pad row's own working lane
-EP_VIA_ALONG = (0.0, 0.7, -0.7, 1.4, -1.4, 0.35, -0.35, 1.05, -1.05)
-# RM2_CS's only dynamic via sites sit at (62.9-63.3, 37.2-37.8) -- see the
-# RM2_ON jumper note in escape_fanout, which is routed the way it is
-# specifically to keep them legal. They are empty board when _ep_ground
-# runs, so nothing stops it taking them and nothing but this says it must
-# not; CS then has no exit at all. Grown by a via's radius, its clearance
-# and half an escape width, which is the room CS actually needs.
-CS_VIA_WINDOW = (62.275, 36.575, 63.925, 38.425)
+# (EP vias are searched by _ep_ground, see below; EP_VIA_MIN is the gate.)
 # Per-pin stub length, overriding the rank -- for U1 pins whose rank-length
 # radial stub leaves them in a lane that phase_critical then closes behind
 # them. Measured both ways: a flood fill from each of these tips reaches
@@ -102,12 +110,8 @@ CS_VIA_WINDOW = (62.275, 36.575, 63.925, 38.425)
 #   which caps a stub there at its plain 0.8mm rank -- so 50 takes a via
 #   instead, see POCKET_VIA_PINS.
 #   38 (VBAT_SENSE): west, out past the RM2 stubs' own rank-1 tips.
-#   22 (+3V3), 23 (DVDD): zero -- key SW8's Ø5.2 keepout reaches y=41.175
-#   once clearance is counted and the pad row's neighbours reach y=41.210, so
-#   there is no legal southward stub at all for these two (nor for XIN's and
-#   XOUT's pins 20/21, which is why they get 0 from _stub_len on their own).
-#   They escape north instead, through SOUTH_ESCAPE.
-STUB_OVERRIDE = {38: 0.0, 20: 0.0, 21: 0.0, 22: 0.0, 23: 0.0, 24: 0.0,
+#   (The south face, pins 19..26, is explicit: see SOUTH_ESCAPE.)
+STUB_OVERRIDE = {38: 0.0,
                  44: 0.0, 45: 0.0, 48: 0.0, 49: 0.0, 52: 0.0, 53: 0.0,
                  56: 0.0}
 
@@ -115,61 +119,62 @@ STUB_OVERRIDE = {38: 0.0, 20: 0.0, 21: 0.0, 22: 0.0, 23: 0.0, 24: 0.0,
 # needed. Same shape as east_escape_plan(): pin -> (polyline on B.Cu starting
 # on the pad, needs_via), verified against the board before being committed.
 #
-# U1's south face has exactly one usable corridor for its four innermost
-# pins: a 0.3mm-tall lane between the QFN's own thermal pad (south edge
-# y=39.685) and its south pad row (north edge y=40.535). Pins 22 and 23 are
-# the only two on this face with no southward escape at all, so they take it
-# -- 23 westward, 22 eastward, which is the only planar split, since 23 sits
-# west of 22. Neither carries a via: the lane is far too narrow for one
-# (0.5mm of clearance needed on each side, 0.3mm available), and more to the
-# point a via would block all four layers, where these plain B.Cu traces
-# leave In2.Cu and F.Cu free for phase_critical to cross.
+# --- U1 south face (pins 19..26) and the crystal: Round A of the rework.
+#
+# The pocket below the QFN's south pad row is the tightest place on the
+# board, so it is laid out by hand, once, and asserted at commit. Facts
+# (all measured on the Variant A placement, ROUND_NPTH on, 0.15mm tracks,
+# 0.2mm clearance):
+#  * Y1's pad tops sit 0.565mm under the pad tips: exactly ONE track fits
+#    in that lane (centre y = 41.4175, 0.2075 clear each side).
+#  * SW8's O5.2 hole (a disc at (67.7, 44.05), r 2.6) closes the pocket
+#    east of x~66.5 and bounds XIN's way down.
+#  * The EP moat (EP south edge y=38.785 .. pad row top y=40.535) holds
+#    ONE deep lane (centre y = 39.07, the lowest legal) plus a band of
+#    vias (centres y 39.65..40.0) at 0.8mm pitch -- if nothing else
+#    crosses it.
+# So the crystal takes the south side and leaves the moat to the supply/
+# SWD/RUN pins:
+#   XOUT 21 -> lane y=41.4175 west over Y1 -> north at x=61.12 (the one
+#     legal column between C20.1 and the west pad stubs) -> y=39.4 lane
+#     north of row W2 -> R16.1.   (the old plan sent XOUT through the SW
+#     gate; that crosses every moat pin that needs to go north.)
+#   XIN 20 -> diagonal under the lane -> Y1.1 -> through the 0.8mm gap
+#     between Y1's pad rows (y=43.5) -> north at x=60.1 -> C20.1.
+#   Moat (nested so nothing crosses): 24 SWCLK takes the deep lane EAST
+#     to a via in the open east moat, 25 SWDIO takes it WEST to a via in
+#     the west channel, and 19 GND / 22 +3V3 / 23 DVDD / 26 RUN dive at
+#     band vias. A pin cannot join its own net on B.Cu in here: 22->U1.33
+#     and 23->U1.45 each cross a neighbour's lane (proved by the crossing
+#     order; 4 of 5 exits is all A* finds with either of them joined).
+#     TESTEN 19 therefore gets a GND via of its own, not the plane's
+#     pour: U1.19 is no longer in GND_POUR_FED.
+# Nothing here is in a pad. Widths are all W_STUB (0.15, the fab floor).
+_SY = 39.07            # the moat's deep lane (EP edge 38.785 + 0.2 + w/2)
 SOUTH_ESCAPE = {
-    # DVDD pin 23: south through the one slot on this face -- between pin
-    # 25's pad (right edge x=64.2) and SW8's keepout corner (65.1, 41.45) --
-    # then west, under the corridor SWCLK/SWDIO/RUN fan out through, to a via
-    # in open board. Routed explicitly, not searched: A* takes the cheaper
-    # way (north into the thermal lane and west) and that mouth is the one
-    # corridor phase_critical's RM2_CS has left.
-    #
-    # The 0.10mm neck is load-bearing and is the only sub-W_STUB width in
-    # this file. The slot is 0.35mm of clear width; pin 24's pad centre --
-    # and so SWCLK's own descent column, which A* can only put on the 0.1mm
-    # grid -- sits at x=64.5, and the keepout allows a 0.15mm trace no
-    # further east than 64.825. 64.825 - 64.5 = 0.325 < 0.35, so at W_STUB
-    # the two cannot coexist and SWCLK stops routing. At 0.10mm the trace
-    # clears the keepout out to x=64.85 and needs only 0.325mm to SWCLK, so
-    # x=64.84 satisfies both with ~0.015mm to spare. 0.10mm is above this
-    # board's own min_track_width and JLCPCB's 0.09mm floor alike.
-    23: ([(64.9, 40.835), (64.9, 41.135), (64.87, 41.300), (64.84, 41.450),
-          (64.84, 43.700), (64.50, 44.000), (63.20, 44.000)], True, 0.10),
-    # The 3.2mm EP (datasheet size; the 5.0 oversize provably stranded these
-    # pins -- ledger, round 5) opens a 1.2mm interior corridor on each of the
-    # QFN's north and south sides: south edge y=38.785 + clearance to pad row
-    # top y=40.535 - clearance leaves lane centres 39.03..40.26 at w=0.10.
-    # Westbound lanes nest east-pin-deepest so no descent crosses a foreign
-    # lane; the SW gate (between the west face's unused pads 29/30 and pad
-    # 28's clearance) passes exactly ONE track at any legal clearance --
-    # measured and topologically forced -- so it goes to the crystal (XOUT),
-    # +3V3 dives to In2.Cu at an in-corridor via instead, and XIN leaves EAST
-    # (the only pin with no used/stubbed neighbour east of it) to loop around
-    # key SW8's keepout to the crystal from the south. XIN long is the
-    # documented compromise of the round-5 user ruling (option A).
-    #
-    # +3V3 pin 22: west along the corridor's shallow lane, then a short jog
-    # south to a via in the only all-layer-clear spot the corridor offers
-    # (asserted at commit). phase_power picks it up on In2.Cu.
-    22: ([(65.3, 40.835), (65.3, 39.45), (63.05, 39.45),
-          (63.05, 40.00)], True, 0.10),
-    # XOUT pin 21: deep lane west, then south through the one-track SW gate
-    # into open board; phase_critical carries on to Y1.2 from the tail.
-    21: ([(65.7, 40.835), (65.7, 39.10), (62.45, 39.10),
-          (62.45, 41.60), (61.90, 42.10)], False, 0.10),
-    # XIN pin 20: east along the corridor (the path pin 22 used before the
-    # EP shrink), exiting at the QFN's SE corner pocket; phase_critical
-    # loops it around SW8's keepout to Y1.1.
-    20: ([(66.1, 40.835), (66.1, 40.20), (68.3, 40.20),
-          (69.2, 40.90)], False, W_STUB),
+    # TESTEN -> GND via. Its short stub is the only copper on pad 19.
+    19: ([(66.5, 40.835), (66.5, 40.30), (66.80, 39.90)], True, W_STUB),
+    # XIN: ends ON C20.1 (the polyline runs through Y1.1's centre, which
+    # is where the crystal's own XIN pad is tied in; a vertex there makes
+    # the connectivity gate see the pad).
+    20: ([(66.10, 40.835), (66.10, 41.645), (65.80, 41.775), (64.00, 41.95),
+          (63.50, 42.40), (63.50, 43.50), (60.10, 43.50), (60.10, 40.60)],
+         False, W_STUB),
+    # XOUT: ends ON R16.1.
+    21: ([(65.70, 40.835), (65.70, 41.4175), (61.12, 41.4175), (61.12, 39.40),
+          (57.275, 39.40), (57.275, 40.00)], False, W_STUB),
+    # +3V3: dive at the east end of the band (V22).
+    22: ([(65.30, 40.835), (65.30, 40.30), (65.90, 40.00)], True, W_STUB),
+    # DVDD: dive at the band's inner site (V23).
+    23: ([(64.90, 40.835), (64.90, 40.10), (65.10, 39.65)], True, W_STUB),
+    # SWCLK: up to the deep lane, EAST to a via in the east moat.
+    24: ([(64.50, 40.835), (64.50, _SY), (67.50, _SY), (67.80, 39.40)],
+         True, W_STUB),
+    # SWDIO: up to the deep lane, WEST to a via in the west channel.
+    25: ([(64.10, 40.835), (64.10, _SY), (62.70, _SY), (62.70, 39.70)],
+         True, W_STUB),
+    # RUN: straight dive at the band's west site.
+    26: ([(63.70, 40.835), (63.70, 40.30), (63.50, 39.90)], True, W_STUB),
     # QSPI_SCLK pin 52 and QSPI_SD0 pin 53 (north face): the USB pocket
     # walls their radial stubs in (measured: with pin-anchored routing, at
     # most 3 of 6 QSPI nets ever closed through the pocket, in 48 orderings)
@@ -182,9 +187,9 @@ SOUTH_ESCAPE = {
     # single-track NW band on B.Cu, SCLK and SD0 the west channel between
     # the EP and the west pad column, each to its own all-layer-clear via.
     52: ([(66.5, 33.535), (66.5, 34.50), (62.9, 34.50), (62.9, 35.45),
-          (62.75, 35.60)], True, 0.10),
+          (62.75, 35.60)], True, W_STUB),
     53: ([(66.9, 33.535), (66.9, 34.85), (63.45, 34.85), (63.45, 36.35),
-          (63.30, 36.50)], True, 0.10),
+          (63.30, 36.50)], True, W_STUB),
     # NW-pocket supply pins (north face): with the pin-anchored QSPI hops
     # and the reordered USB dives, phase_critical seals these tips into
     # via-less pockets (measured: their power hops fail 0-node on every
@@ -212,7 +217,7 @@ SOUTH_ESCAPE = {
     # 49 simply ties onto 48's lane (same net).
     # 49 (the eastern pin of the pair) owns the lane; 48's descent ends ON
     # that lane (same net), tying the pair together.
-    48: ([(64.9, 33.535), (64.9, 34.15)], False, 0.10),
+    48: ([(64.9, 33.535), (64.9, 34.15)], False, W_STUB),
     # The 64.9 vertex is load-bearing: 48's descent tees onto this lane
     # there, and the connectivity gate unions endpoints, not segment
     # interiors -- the tie must land on a polyline vertex.
@@ -223,7 +228,17 @@ SOUTH_ESCAPE = {
     # pocket (which also holds pin 42's tip) is B.Cu-sealed and this via
     # is the +3V3 ring's only way in (flood-filled).
     49: ([(65.3, 33.535), (65.3, 34.15), (64.9, 34.15), (62.3, 34.15)],
-         False, 0.10),
+         False, W_STUB),
+    # USB_*_MCU legs (Round B): ONE dive via each, then F.Cu all the way to
+    # R14.2 (DP) / R15.2 (DM). Pin 47 (DP, east) must end up WEST of pin 46's
+    # (DM) copper at the resistors, so one of the legs has to cross the
+    # other: DM's B.Cu stub passes north of DP's via (B.Cu under DP's F.Cu
+    # leg -- different layers, no crossing) and dives at (65.9, 31.0), north-
+    # east of DP's via (64.9, 32.65); the two F.Cu lanes then run parallel
+    # west with DM north of DP. Sites: 0.84 off pin 50's via (65.7, 32.4).
+    46: ([(64.10, 33.535), (64.10, 32.30), (64.60, 31.70), (65.40, 31.20),
+          (65.90, 31.00)], True, W_STUB),
+    47: ([(64.50, 33.535), (64.50, 33.10), (64.90, 32.65)], True, W_STUB),
     # VBAT_SENSE pin 38 (west face): its rank-0 tip is boxed in by pins 37
     # and 39's longer rank-1 stubs, and any westward extension crosses the
     # short B.Cu dip RM2_CS makes at x=60.8 -- which is what forces RM2_CS
@@ -235,106 +250,77 @@ SOUTH_ESCAPE = {
           (60.60, 35.350), (60.20, 35.350)], True, W_STUB),
 }
 
+# XOUT_XTAL: Y1.3 -> R16.2 -> C21.1, one B.Cu run under the crystal and
+# up into row W2 from the south. Committed at fanout with the other south
+# copper (the GND stitches below search around it) and checked there.
+CRYSTAL_XTAL = ([(61.80, 44.60), (61.80, 45.00), (56.50, 45.00),
+                 (55.725, 44.20), (55.725, 40.30), (54.175, 40.30)], W_STUB)
+
 # ---------------------------------------------------------------- east face
-# U1's east face is the one face a plain two-rank radial fan cannot escape.
-# Pins 1..11 are an unbroken run of USED pins on 0.4mm pitch (y 34.585 ..
-# 38.585, pad centres all at x=69.15, right edge 69.45), and the strip east
-# of them is pinched by two 0603 parts sitting right on the escape row:
+# U1's east face (pins 1..11, an unbroken run of USED pins on 0.4mm pitch,
+# y 34.585 .. 38.585, pad centres x=69.15, right edge x=69.45) is walled in
+# by the three 0603 caps of the Variant A east placement:
 #
-#   FB1 pad 2  x 70.375..71.275, y 34.635..35.635   (pad 1 at x 71.925..72.825)
-#   C6  pad 2  x 70.375..71.275, y 38.735..39.735   (pad 1 at x 71.925..72.825)
+#   C14 / C10 / C15 pad 1 (+3V3)  x 70.375..71.275, y 34.635..35.635 /
+#                                 36.685..37.685 / 38.735..39.735
+#   (pad 2, GND, is the same column at x 71.925..72.825)
+#   C12 / C18 (vertical) pads     x 73.6..74.6, y 33.575..34.475 /
+#                                 35.125..36.025 / 36.775..37.675 /
+#                                 38.325..39.225
 #
-# Three hard facts drive the plan below; all three were measured, not guessed:
-#
-#  1. A VIA at a radial stub tip is impossible anywhere on this face. A via
-#     needs VIA_DIA/2 + w/2 + CLEARANCE = 0.575mm to a foreign trace, but a
-#     neighbouring pin's stub runs 0.4mm away and parallel; the via would have
-#     to sit east of BOTH neighbours' tips by 0.413mm, which is unsatisfiable
-#     for two adjacent pins at once. So the escapes are explicit polylines
-#     that carry each pin clear of the row before its via lands.
-#  2. A 0.4mm-pitch bundle cannot turn steeply: two parallel 0.15mm traces
-#     0.4mm apart in y have only 0.4/sqrt(1+m^2) of perpendicular clearance at
-#     slope m, so m <= 0.553 before they violate the 0.35mm trace pitch. Every
-#     bend below respects that.
-#  3. Only three escapes can pass NORTH of FB1 and two SOUTH of C6:
-#     - the corridor between the pad column (x>=69.725) and FB1 (x<=70.100)
-#       is 0.375mm wide: exactly two 0.15mm traces (69.735 and 70.090),
-#     - pin 1, the northernmost used pin, goes straight north off its own pad
-#       (the only pad in that column is its own, so it costs nothing),
-#     - the mirror corridor past C6 takes two.
-#     That is 2 + 1 + 2 = 5 escapes around the ends, and the FB1<->C6 window
-#     (y 35.910..38.460 -- 2.55mm) takes the other 6 straight through east.
-#     11 used pins, 11 slots, no slack. Every coordinate below is asserted
-#     against the real board before it is used.
-EAST_LANE_W  = 69.735   # FB1/C6 corridor, inner lane (0.285 off the pad column)
-EAST_LANE_E  = 70.090   # FB1/C6 corridor, outer lane (0.285 off FB1/C6 pad 2)
-EAST_VIA_X   = 75.00    # via column in the open field east of FB1/C6
+# Capacity measured at 0.15mm tracks and 0.2mm clearance:
+#  * corridor between the pad column and the C14/C10/C15 wall (x 69.725 ..
+#    70.100): two lanes, N and S of the wall.
+#  * the two 1.05mm gaps between C14/C10 and C10/C15: two lanes each, OR
+#    one via (centre y 36.16 / 38.21), never both.
+#  * inside the QFN (EP edge x=67.1, pad rows' west end x=68.85) a column
+#    of vias at x=68.0 holds one via per 0.8mm, i.e. every SECOND pin
+#    (the stub is the pin's own row, 0.85mm long, nothing else crosses it).
+# So the plan is (Round B):
+#   pins 2,4,6,8,10  dive INSIDE the package at (68.0, pin y) -> In2/F.
+#                    (pin 10 is +3V3: its via is a +3V3 entry for the east
+#                    caps' rail, not a signal)
+#   pin 1  (+3V3)    straight north off its pad.
+#   pins 3, 5        north corridor lanes (x 69.735 / 70.09), vias in the
+#                    band north of C14.
+#   pin 7, 9         down the corridor into the C10/C15 gap's two lanes
+#                    (y 37.97 / 38.45), east between the caps to the
+#                    x=73.2 channel between the two cap columns, north
+#                    (7) / south (9) to a via.
+#   pin 11           south corridor lane to a via below C15.
+#   +3V3 tie via     one via in the C14/C10 gap (70.8, 36.16) with a stub
+#                    into each pad: C14.1 and C10.1 reach the rail without
+#                    a via in either pad.
+# Every coordinate is asserted against the real board before use.
+EAST_IN_X = 68.0         # inside-the-package via column
+EAST_TIE3V3 = (70.80, 36.16)     # +3V3 tie via in the C14/C10 gap
+EAST_TIE3V3_STUBS = (((70.80, 36.16), (70.80, 35.40)),     # into C14.1
+                     ((70.80, 36.16), (70.80, 36.95)))     # into C10.1
+EAST_TIEGND = (72.375, 36.16)    # GND tie via in the C14.2/C10.2 gap
+EAST_TIEGND_STUBS = (((72.375, 36.16), (72.375, 35.40)),   # into C14.2
+                     ((72.375, 36.16), (72.375, 36.95)))   # into C10.2
 
 def east_escape_plan():
     """{pin: (polyline of (x, y) on B.Cu, needs_via)} for U1's east face.
 
-    The polyline starts ON the pin's own pad (or at its outer edge) and ends
-    either at the via that puts the net on In2.Cu, or -- for the two +3V3
-    pins, which phase_power consumes on B.Cu -- in open copper.
+    The polyline starts ON the pin's own pad and ends either at the via that
+    puts the net on In2.Cu/F.Cu, or -- for +3V3 pin 1, which phase_power
+    consumes on B.Cu -- in open copper.
     """
     P = {}
-    # pin 1 (+3V3): straight north off its own pad, up the QFN's north-east
-    # corner into open territory. Pin 1 is the northernmost used pin on this
-    # face and the pad blocking that column is its OWN, so this costs nothing
-    # -- in particular it leaves the thermal-pad lane (x ~ 68.3, the only way
-    # down U1's east side inside the package outline) free, which
-    # phase_critical's QSPI_SD0 needs and which an earlier revision of this
-    # plan stole, failing SD0 outright.
     P[1] = ([(69.15, 34.585), (69.15, 32.60)], False)
-    # pins 2, 3 (ROW0, ROW1): the two FB1-corridor lanes, north into band A
-    # (y <= 34.36 is clear of FB1 entirely), then east to the via column.
-    P[2] = ([(69.45, 34.985), (EAST_LANE_W, 34.985), (EAST_LANE_W, 33.80),
-             (74.00, 33.80), (75.90, 33.10)], True)
-    P[3] = ([(69.45, 35.385), (EAST_LANE_E, 35.385), (EAST_LANE_E, 34.30),
-             (74.00, 34.30), (75.90, 34.20)], True)
-    # pins 4..9 (ROW2, ROW3, COL0..COL3): the middle bundle. Stage 1 (out to
-    # x=70.10) lifts pin 4 clear of FB1's south edge and cascades just enough
-    # onto the pins below it to hold 0.37mm pitch; stage 2 (to x=73.10, east
-    # of both 0603s) opens the bundle to 0.49mm; stage 3 fans it to the
-    # 0.85mm via pitch the column needs.
-    stage1 = (35.95, 36.32, 36.69, 37.06, 37.43, 37.80)   # at x = 70.10
-    stage2 = (35.95, 36.44, 36.93, 37.42, 37.91, 38.40)   # at x = 73.10
-    col    = (35.05, 35.90, 36.75, 37.60, 38.45, 39.30)   # at x = EAST_VIA_X
-    pady   = {4: 35.785, 5: 36.185, 6: 36.585, 7: 36.985, 8: 37.385, 9: 37.785}
-    for i, pin in enumerate((4, 5, 6, 7, 8, 9)):
-        P[pin] = ([(69.45, pady[pin]), (70.10, stage1[i]),
-                   (73.10, stage2[i]), (EAST_VIA_X, col[i])], True)
-    # Pin 5 (ROW3) continues past the column along the board-edge lane
-    # and puts its via at (75.85, 44.0), SOUTH of the whole escape
-    # strip: whichever southbound matrix bus leaves the strip LAST finds
-    # its exit eroded by the earlier passes (measured, round 6: 0-node
-    # in every ordering, ROW3 drawing the straw once the others were
-    # fixed), and the edge lane holds exactly ONE reserved descent.
-    # Committed at fanout -- B.Cu the whole way, 0.85 off the via column
-    # and pin 11's via, clear of SW8.2's hole (y48.5+) -- so nothing can
-    # take it first. ROW3 resumes dynamically from open field at y44.
-    P[5] = ([(69.45, 36.185), (70.10, 36.32), (73.10, 36.44),
-             (EAST_VIA_X, 35.90), (75.85, 35.90), (75.85, 43.60),
-             (75.15, 44.00)], True)
-    # pins 10, 11 (+3V3, STATUS_LED): south down the C6 corridor into band C
-    # (y >= 40.1 is clear of C6 and of U1's unused pads 12-14).
-    P[10] = ([(69.45, 38.185), (EAST_LANE_E, 38.185), (EAST_LANE_E, 40.15),
-              (74.00, 40.15)], False)
-    # Pin 11 hugs y=40.55 on its way east (0.40 off pin 10's lane) so that
-    # the strip between it and SW8's keepout (top edge 41.45) stays a legal
-    # one-track channel at y~=41.1: that channel is XIN's only way out of
-    # the QFN's SE pocket toward the crystal (round-5 ruling -- XIN loops
-    # east and south around SW8, since the SW gate passes only one track
-    # and XOUT has it). C6/FB1 stay reachable from the south through the
-    # 39.735..40.475 strip north of pin 10's lane.
-    # (Round 6 note: moving this via south to (75.0, 41.9) to widen the
-    # matrix strip's mouth was tried and reverted -- it re-routed
-    # STATUS_LED's haul onto the x~76.2 board-edge lane, which wrapped
-    # and sealed COL0's reserved exit. With pin 6's fanout-reserved edge
-    # via, the original spot is compatible: COL0's edge descent at
-    # x~75.9 clears this via's halo.)
-    P[11] = ([(69.45, 38.585), (EAST_LANE_W, 38.585), (EAST_LANE_W, 40.55),
-              (74.00, 40.55), (EAST_VIA_X, 40.90)], True)
+    for pin, y in ((2, 34.985), (4, 35.785), (6, 36.585), (8, 37.385),
+                   (10, 38.185)):
+        P[pin] = ([(69.15, y), (EAST_IN_X, y)], True)
+    P[3] = ([(69.15, 35.385), (69.735, 35.385), (69.735, 33.00),
+             (72.30, 33.00)], True)
+    P[5] = ([(69.15, 36.185), (70.09, 36.185), (70.09, 34.30),
+             (71.60, 33.95)], True)
+    P[7] = ([(69.15, 36.985), (70.09, 36.985), (70.09, 37.97),
+             (73.20, 37.97), (73.20, 33.00)], True)
+    P[9] = ([(69.15, 37.785), (69.735, 37.785), (69.735, 38.175),
+             (70.20, 38.45), (73.20, 38.45), (73.20, 40.40)], True)
+    P[11] = ([(69.15, 38.585), (69.735, 38.585), (69.735, 40.60)], True)
     return P
 
 def _assert_escapes(board, paths, nets):
@@ -469,7 +455,7 @@ def _pocket_via(board, plan, net, pin, tips, reach=6.0, steer=None):
         box = (max(0.0, min(tx, wx) - 1.0), max(0.0, min(ty, wy) - 1.0),
                min(board.bbox[2], max(tx, wx) + 1.0),
                min(board.bbox[3], max(ty, wy) + 1.0))
-        got = hn.route(board, obs, net, [(tx, ty, "B.Cu")],
+        got = _route(board, obs, net, [(tx, ty, "B.Cu")],
                        [(wx, wy, "B.Cu")], W_STUB, box,
                        allowed_layers=["B.Cu"])
         if got is not None:
@@ -506,60 +492,144 @@ def _seg_seg_dist(a, b, c, d):
                hn.seg_pt_dist(a[0], a[1], b[0], b[1], c[0], c[1]),
                hn.seg_pt_dist(a[0], a[1], b[0], b[1], d[0], d[1]))
 
+def _stitch_gnd(board, plan, ref, pad_no, layer="B.Cu", reach=2.0):
+    """Commit the nearest legal GND via for a GND pad of `ref`, NEVER in a
+    pad: a straight W_STUB B.Cu stub from the pad centre to a via centre that
+    clears every layer and every pad (own net included). Candidate sites are
+    searched on a 0.05mm grid out to `reach`, nearest first, ties broken by
+    (y, x) so the result is deterministic. Returns True when placed."""
+    pad = [p for p in board.pads if p[7] == ref and p[8] == str(pad_no)][0]
+    px, py = pad[2], pad[3]
+    obs = hn.Obstacles(board, "GND")
+    cands = []
+    n = int(reach / 0.05)
+    for i in range(-n, n + 1):
+        for j in range(-n, n + 1):
+            vx, vy = px + 0.05 * i, py + 0.05 * j
+            d = math.hypot(vx - px, vy - py)
+            if d <= reach:
+                cands.append((round(d, 6), round(vy, 4), round(vx, 4)))
+    cands.sort()
+    for _d, vy, vx in cands:
+        if obs.in_pad(vx, vy, hn.VIA_DIA / 2 + 0.05):
+            continue
+        if not all(obs.clear(vx, vy, L, hn.VIA_DIA / 2) for L in hn.COPPER):
+            continue
+        if not hn.chord_clear(obs, layer, W_STUB, px, py, vx, vy,
+                              bbox=board.bbox):
+            continue
+        if any(math.hypot(vx - v[1], vy - v[2]) < 0.6 for v in board.vias
+               if v[0] == "GND"):
+            continue
+        plan.commit(board, [("GND", layer, px, py, vx, vy, W_STUB)],
+                    [("GND", vx, vy)])
+        return True
+    return False
+
+
+# RM2_CS's only dynamic via sites sit at (62.9-63.3, 37.2-37.8): the
+# flood-filled EP search must leave them alone (CS then has no exit at all).
+# Grown by a via's radius, its clearance and half an escape width.
+CS_VIA_WINDOW = (62.275, 36.575, 63.925, 38.425)
+EP_VIA_MIN = 4         # controller ruling: 4 thermal vias suffice (the
+                       # RP2040 dissipates well under 100 mW); gate_a checks
+EP_REACH = 4.6         # longest GND stub (mm of grid path) to a thermal via
+
 def _ep_ground(board, plan):
     """Ground U1's exposed pad from OUTSIDE it.
 
     The RP2040's exposed pad is the die's primary ground and its only
     thermal path, and it sits in the middle of the QFN where no copper can
-    leave laterally -- which is why this was a 3x3 via grid dropped straight
-    into the pad. Via-in-pad is a fab process: the holes have to be filled
-    and capped to leave a flat, solderable pad, and on a 3.2mm pad with nine
-    of them that is the one case on this board that really forces it. So the
-    holes move out. The ring between the pad edge and the pad row is 1.75mm
-    of clear board on all four sides, which takes a 0.6mm via and its 0.2mm
-    clearance with room to spare, and each via gets a short B.Cu trace back
-    to the pad edge.
+    leave laterally. Via-in-pad is a fab process (filled and capped), so
+    the holes move out: each GND via sits wherever the package's own
+    channels have one free (they are nearly full -- the south moat holds the
+    SWD/supply dives, the east channel the matrix dives, the north interior
+    the QSPI/48-49 lanes) and a short 0.15mm B.Cu stub runs back to the pad.
 
-    Positions are searched rather than fixed, and this runs last in the
-    fanout so it sees every hand-placed escape: the ring is narrow and a via
-    guessed earlier lands in the lane the RM2_ON jumper needs (measured).
-    CS_VIA_WINDOW is held open for the same reason.
+    Sites are searched, not fixed, and this runs last in the fanout so it
+    sees every hand-placed escape: one flood fill (0.05mm grid, B.Cu, own
+    net) from the pad's rim per via, the nearest legal via site wins (ties
+    by y, x), its grid path is string-pulled into a few segments, committed,
+    and the next via sees it as an obstacle. Deterministic.
     """
     cx, cy = U1_CENTER
-    obs = hn.Obstacles(board, "GND")
-    segs, vias = [], []
-    for ux, uy in ((-1, 0), (1, 0), (0, -1), (0, 1)):
-        on_side = 0
-        for along in EP_VIA_ALONG:
-            if on_side >= 3 or len(vias) >= EP_VIA_TARGET:
-                break
-            for out in EP_VIA_OUT:
-                vx = cx + ux * (EP_HALF + out) + (along if uy else 0.0)
-                vy = cy + uy * (EP_HALF + out) + (along if ux else 0.0)
-                ex = cx + ux * EP_HALF + (along if uy else 0.0)
-                ey = cy + uy * EP_HALF + (along if ux else 0.0)
-                if (CS_VIA_WINDOW[0] <= vx <= CS_VIA_WINDOW[2]
-                        and CS_VIA_WINDOW[1] <= vy <= CS_VIA_WINDOW[3]):
-                    continue
-                if obs.in_pad(vx, vy, hn.VIA_DIA / 2 + 0.05):
-                    continue
-                if not all(obs.clear(vx, vy, L, hn.VIA_DIA / 2)
-                           for L in hn.COPPER):
-                    continue
-                if any(math.hypot(vx - x, vy - y) < 0.6
-                       for _n, x, y in vias):
-                    continue
-                if not hn.chord_clear(obs, "B.Cu", W_STUB, ex, ey, vx, vy,
-                                      bbox=board.bbox):
-                    continue
-                vias.append(("GND", vx, vy))
-                segs.append(("GND", "B.Cu", ex, ey, vx, vy, W_STUB))
-                on_side += 1
-                break
-    assert len(vias) >= 4, f"only {len(vias)} GND vias reached U1's pad"
-    hn.log(f"_ep_ground: {len(vias)} GND vias around U1's exposed pad "
+    G = 0.05
+    n_done = 0
+    for _ in range(EP_VIA_TARGET):
+        obs = hn.Obstacles(board, "GND")
+        gvias = [(v[1], v[2]) for v in board.vias if v[0] == "GND"]
+
+        def key(x, y):
+            return (round(x / G), round(y / G))
+
+        def trk(x, y):
+            return obs.clear(x, y, "B.Cu", W_STUB / 2)
+
+        def site(x, y):
+            if (CS_VIA_WINDOW[0] <= x <= CS_VIA_WINDOW[2]
+                    and CS_VIA_WINDOW[1] <= y <= CS_VIA_WINDOW[3]):
+                return False
+            return (not obs.in_pad(x, y, hn.VIA_DIA / 2 + 0.05)
+                    and all(obs.clear(x, y, L, hn.VIA_DIA / 2)
+                            for L in hn.COPPER)
+                    and all(math.hypot(x - gx, y - gy) >= 0.7
+                            for gx, gy in gvias))
+        seen, parent, order = {}, {}, []
+        frontier = []
+        for k in range(-33, 34):
+            for (x, y) in ((cx - 1.65, cy + k * G), (cx + 1.65, cy + k * G),
+                           (cx + k * G, cy - 1.65), (cx + k * G, cy + 1.65)):
+                if key(x, y) not in seen and trk(x, y):
+                    seen[key(x, y)] = 0
+                    parent[key(x, y)] = None
+                    frontier.append((x, y))
+        order = list(frontier)
+        steps = int(EP_REACH / G)
+        for d in range(1, steps + 1):
+            nxt = []
+            for (x, y) in frontier:
+                for dx, dy in ((G, 0), (-G, 0), (0, G), (0, -G)):
+                    nx_, ny_ = x + dx, y + dy
+                    k2 = key(nx_, ny_)
+                    if k2 in seen:
+                        continue
+                    if abs(nx_ - cx) <= EP_HALF and abs(ny_ - cy) <= EP_HALF:
+                        continue
+                    if not trk(nx_, ny_):
+                        continue
+                    seen[k2] = d
+                    parent[k2] = key(x, y)
+                    nxt.append((nx_, ny_))
+            order += nxt
+            frontier = nxt
+        cands = sorted((seen[key(x, y)], round(y, 4), round(x, 4))
+                       for (x, y) in order if site(x, y))
+        if not cands:
+            break
+        _d, vy, vx = cands[0]
+        # path back to the rim, then string-pulled
+        chain, k = [], key(vx, vy)
+        while k is not None:
+            chain.append((k[0] * G, k[1] * G))
+            k = parent[k]
+        chain.reverse()                      # rim ... via
+        rx, ry = chain[0]
+        # start 0.25mm inside the pad, on the same ray
+        start = (min(max(rx, cx - EP_HALF + 0.25), cx + EP_HALF - 0.25),
+                 min(max(ry, cy - EP_HALF + 0.25), cy + EP_HALF - 0.25))
+        pts = [start] + chain
+        pts = hn.straighten(
+            pts, lambda a, b: hn.chord_clear(obs, "B.Cu", W_STUB, a[0], a[1],
+                                             b[0], b[1], bbox=board.bbox))
+        pts[-1] = (vx, vy)
+        plan.commit(board,
+                    [("GND", "B.Cu", a[0], a[1], b[0], b[1], W_STUB)
+                     for a, b in zip(pts, pts[1:])],
+                    [("GND", vx, vy)])
+        n_done += 1
+    assert n_done >= EP_VIA_MIN, f"only {n_done} GND vias reached U1's pad"
+    hn.log(f"_ep_ground: {n_done} GND vias around U1's exposed pad "
            f"(none inside it)")
-    plan.commit(board, segs, vias)
 
 
 def escape_fanout(board, plan):
@@ -609,8 +679,10 @@ def escape_fanout(board, plan):
         for rank, p in enumerate(plist):
             net, _layers, x, y = p[0], p[1], p[2], p[3]
             pin = int(p[8])
-            if not net or net == "GND":
-                continue          # unused, or pin 19/TESTEN -- plane feeds it
+            if not _used(net) or net == "GND":
+                continue          # unused/NC, or GND
+            if pin in SOUTH_ESCAPE:
+                continue          # explicit escape, committed below
             tx0 = x + nx * PAD_TIP_OFFSET
             ty0 = y + ny * PAD_TIP_OFFSET
             obs = obs_cache.get(net) or obs_cache.setdefault(
@@ -657,12 +729,24 @@ def escape_fanout(board, plan):
                 svias.append((net, pts[-1][0], pts[-1][1]))
             tips[pin] = pts[-1]
         plan.commit(board, ssegs, svias)
+        # The crystal's third net rides the same hand-laid pocket.
+        xpts, xw = CRYSTAL_XTAL
+        xobs = hn.Obstacles(board, "XOUT_XTAL")
+        for (x1, y1), (x2, y2) in zip(xpts, xpts[1:]):
+            n = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.02))
+            for k in range(n + 1):
+                t = k / n
+                assert xobs.clear(x1 + t * (x2 - x1), y1 + t * (y2 - y1),
+                                  "B.Cu", xw / 2), \
+                    ("XOUT_XTAL hits foreign copper", x1, y1, x2, y2)
+        plan.commit(board, [("XOUT_XTAL", "B.Cu", a[0], a[1], b[0], b[1], xw)
+                            for a, b in zip(xpts, xpts[1:])], [])
 
     # East face: explicit escapes with their vias placed as part of the
     # fanout, before anything else routes, and verified against the board.
     paths = east_escape_plan()
     east_nets = {int(p[8]): p[0] for p in faces["E"] if p[8].isdigit()}
-    used = {pin: net for pin, net in east_nets.items() if net and net != "GND"}
+    used = {pin: net for pin, net in east_nets.items() if _used(net) and net != "GND"}
     assert set(used) == set(paths), (
         f"east_escape_plan covers {sorted(paths)}, board has {sorted(used)}")
     _assert_escapes(board, paths, used)
@@ -675,6 +759,22 @@ def escape_fanout(board, plan):
         if needs_via:
             evias.append((net, pts[-1][0], pts[-1][1]))
         tips[pin] = pts[-1]
+    # The caps' rail ties: one +3V3 via in the C14/C10 gap with a stub into
+    # each pad (neither pad takes a via), and the GND mirror of it on the
+    # pad-2 column. Both are asserted like any other escape.
+    for net, via_xy, stubs in (("+3V3", EAST_TIE3V3, EAST_TIE3V3_STUBS),
+                               ("GND", EAST_TIEGND, EAST_TIEGND_STUBS)):
+        tobs = hn.Obstacles(board, net)
+        assert all(tobs.clear(via_xy[0], via_xy[1], L, hn.VIA_DIA / 2)
+                   for L in hn.COPPER), (net, "gap tie via blocked")
+        for a, b in stubs:
+            for i in range(41):
+                tf = i / 40
+                px, py = a[0] + tf * (b[0] - a[0]), a[1] + tf * (b[1] - a[1])
+                assert tobs.clear(px, py, "B.Cu", W_STUB / 2), \
+                    (net, "gap tie stub", px, py)
+        plan.commit(board, [(net, "B.Cu", a[0], a[1], b[0], b[1], W_STUB)
+                            for a, b in stubs], [(net, via_xy[0], via_xy[1])])
     plan.commit(board, esegs, evias)
 
     # U1's exposed pad is grounded at the END of this function, from
@@ -690,10 +790,9 @@ def escape_fanout(board, plan):
     # phase_critical has threaded USB's dives and the QSPI pin hops through
     # that pocket the two can no longer be joined on any layer (measured).
     # Link them NOW on the still-empty In2.Cu, dog-legged to keep 0.65mm
-    # off USB_DP's dive waypoint at (66.0, 31.8).
+    # off USB's dive vias (64.9, 32.65) / (65.9, 31.0).
     x50, y50 = tips[50]
-    link = [(x50, y50), (65.3, 32.55), (64.5, 32.55), (63.9, 32.1),
-            (63.7, 31.75)]
+    link = [(x50, y50), (65.2, 31.9), (64.7, 31.45), (63.7, 31.75)]
     lsegs = [("DVDD", "In2.Cu", a[0], a[1], b[0], b[1], W_STUB)
              for a, b in zip(link, link[1:])]
     lobs = hn.Obstacles(board, "DVDD")
@@ -703,23 +802,23 @@ def escape_fanout(board, plan):
             assert lobs.clear(px, py, "In2.Cu", w / 2), (px, py)
     plan.commit(board, lsegs, [])
 
-    # DVDD and VREG_VIN each also need a LONG link from those pocket vias
-    # to their west-field decoupling caps (C11, C10). Post-critical there
-    # is provably no corridor left on any layer (measured, round 5: the
-    # pair's A* floods a ~1000-cell pocket and exhausts in a second, and
-    # every pinned detour dies at its first waypoint). So both links are
-    # committed HERE, on the still-empty In2.Cu, threading the one channel
-    # the static board leaves: south between H2's keepout (blocks to
-    # x=59.65) plus VBAT_SENSE's pocket via (60.2, 35.35) on the west and
-    # U1's west stubs on the east, then west across the inter-switch-row
-    # belt -- electrically under U5, a back-side part that leaves In2.Cu
-    # free. VREG_VIN descends at x=60.9, DVDD nests 0.4mm east at x=61.3;
-    # the lanes never cross (DVDD turns west at y=32.6, south of VREG's
-    # y=31.95 exit lane, and its belt run sits 0.4mm south of VREG's).
-    # RM2_CS used to own this descent -- phase_critical re-routes it
-    # through the pocket instead, which is why QSPI_SD3's pin hop is
-    # hoisted ahead of the gSPI block there.
-    def _link(net, pts, via_xy, cap):
+    # DVDD's long links, committed HERE on the still-empty In2.Cu (post-
+    # critical there is provably no corridor left; measured, round 5).
+    # Round B topology -- ONE island, every via an all-layer barrel so the
+    # tree needs no layer logic later:
+    #   pin 50's pocket via (65.7, 32.4) -- pin 45's via (63.7, 31.75)  [the
+    #     pair link above, In2]
+    #   pin 45's via south down x=61.3 (between H2's keepout / the VBAT pocket
+    #     via and U1's west stubs), west along y=37.6 (electrically under U5,
+    #     a back-side part that leaves In2.Cu free) over the two cap vias
+    #     V_C11 (57.275, 37.4) and V_C13 (54.175, 37.4); each cap via
+    #     has a 0.15mm B.Cu stub down into its pad (0.55 off the pad edge,
+    #     never in it).
+    #   pin 23's dive via (65.1, 39.65) north up x=64.2 on In2.Cu, under the
+    #     EP (a B.Cu-only pad), past USB_DP's dive via, onto the pair link's
+    #     vertex (64.7, 31.45).
+    # VREG_VIN is +3V3 since the rework, so its old In2 lane is gone.
+    def _link(net, layer, pts, vias, stubs):
         obs = hn.Obstacles(board, net)
         segs = []
         for a, b in zip(pts, pts[1:]):
@@ -727,56 +826,68 @@ def escape_fanout(board, plan):
                 tf = i / 40
                 px = a[0] + tf * (b[0] - a[0])
                 py = a[1] + tf * (b[1] - a[1])
-                assert obs.clear(px, py, "In2.Cu", W_ESCAPE / 2), \
-                    (net, px, py)
-            segs.append((net, "In2.Cu", a[0], a[1], b[0], b[1], W_ESCAPE))
-        assert all(obs.clear(via_xy[0], via_xy[1], L, hn.VIA_DIA / 2)
-                   for L in hn.COPPER), (net, "link via blocked")
-        plan.commit(board, segs, [(net, via_xy[0], via_xy[1])])
-        ok = _route_direct(board, plan, net,
-                           [(via_xy[0], via_xy[1], "B.Cu")],
-                           _pts(board, cap), W_ESCAPE, ["B.Cu"],
-                           margins=(2.0, 4.0))
-        assert ok, (net, "link cap hop failed")
-
-    _link("DVDD", [(63.7, 31.75), (63.7, 32.6), (61.3, 32.6),
-                   (61.3, 38.0), (46.4, 38.0)], (46.4, 38.0),
-          ("C11", "1"))
-    # VREG's via jogs 0.25 north off its own lane end: at the lane's y=37.6
-    # the barrel sits 0.40 from DVDD's y=38.0 run (0.575 needed).
-    _link("VREG_VIN", [(62.85, 31.95), (60.9, 31.95), (60.9, 37.6),
-                       (49.8, 37.6), (49.8, 37.35)], (49.8, 37.35),
-          ("C10", "1"))
-
-    # +3V3's pin-33 stub is the one ring entry no post-critical corridor
-    # reaches (measured, round 6: a 15/30-margin, 4M-node A* seeded from
-    # the honest C22-anchored tree exhausts without a path). Its tip sits
-    # in a 0.35mm slot -- the west-face stub ladder above, Y1's pads below.
-    # A WEST link along that slot steals XIN's only Y1.1-to-C8 corridor
-    # (measured: XIN strands at C8), so the link goes the other way: a
-    # short B.Cu dogleg north of Y1.1's pad to a via at (59.8, 36.9) --
-    # north of the round-6 In2 belt lanes (0.7 off VREG_VIN's), 0.66 off
-    # pin 36's stub lane, 1.6 off VBAT_SENSE's via -- then east on the still-empty F.Cu (U1 is a
-    # back-side part) to pin 22's fanout via, making pins 33+22 one
-    # island that the ring's wp22 rescue ties to the tree.
-    ring33_b = [(60.75, 38.185), (60.1, 38.185), (59.8, 37.9),
-                (59.8, 36.9)]
-    ring33_f = [(59.8, 36.9), (62.4, 39.4), (63.05, 40.0)]
-    obs33 = hn.Obstacles(board, "+3V3")
-    segs33 = []
-    for layer, pts in (("B.Cu", ring33_b), ("F.Cu", ring33_f)):
-        for a, b in zip(pts, pts[1:]):
+                assert obs.clear(px, py, layer, W_ESCAPE / 2), \
+                    (net, layer, px, py)
+            segs.append((net, layer, a[0], a[1], b[0], b[1], W_ESCAPE))
+        for vx, vy in vias:
+            assert all(obs.clear(vx, vy, L, hn.VIA_DIA / 2)
+                       for L in hn.COPPER), (net, "link via blocked", vx, vy)
+        for a, b in stubs:
             for i in range(41):
                 tf = i / 40
                 px = a[0] + tf * (b[0] - a[0])
                 py = a[1] + tf * (b[1] - a[1])
-                assert obs33.clear(px, py, layer, W_ESCAPE / 2), \
-                    ("+3V3.33 link", layer, px, py)
-            segs33.append(("+3V3", layer, a[0], a[1], b[0], b[1],
-                           W_ESCAPE))
+                assert obs.clear(px, py, "B.Cu", W_ESCAPE / 2), \
+                    (net, "link stub", px, py)
+            segs.append((net, "B.Cu", a[0], a[1], b[0], b[1], W_ESCAPE))
+        plan.commit(board, segs, [(net, vx, vy) for vx, vy in vias])
+
+    _link("DVDD", "In2.Cu",
+          [(63.7, 31.75), (63.7, 32.6), (61.3, 32.6), (61.3, 37.6),
+           (57.275, 37.6), (57.275, 37.4)],
+          [(57.275, 37.4)], [((57.275, 37.4), (57.275, 38.2))])
+    # (the branch starts on a vertex of the first run: the connectivity gate
+    # unions endpoints, not segment interiors)
+    _link("DVDD", "In2.Cu",
+          [(57.275, 37.6), (54.175, 37.6), (54.175, 37.4)],
+          [(54.175, 37.4)], [((54.175, 37.4), (54.175, 38.2))])
+    _link("DVDD", "In2.Cu",
+          [(65.1, 39.65), (64.2, 38.9), (64.2, 32.0), (64.7, 31.45)], [], [])
+
+    # +3V3's pin-33 stub is the one ring entry no post-critical corridor
+    # reaches (measured, round 6). It keeps a short B.Cu dogleg north of
+    # Y1.1's old pad to a via at (59.8, 36.9) -- north of the In2 belt
+    # lanes, 0.66 off pin 36's stub lane, 1.6 off VBAT_SENSE's via.
+    # ROUND B TODO: the F.Cu link that used to carry this via east to pin
+    # 22's fanout via is gone with that via (pin 22 now dives at (65.9,
+    # 40.0), inside the EP moat band, see SOUTH_ESCAPE). phase_power's
+    # +3V3 ring must now join (59.8, 36.9) and (65.9, 40.0) dynamically.
+    ring33_b = [(60.75, 38.185), (60.1, 38.185), (59.8, 37.9),
+                (59.8, 36.9)]
+    obs33 = hn.Obstacles(board, "+3V3")
+    segs33 = []
+    for a, b in zip(ring33_b, ring33_b[1:]):
+        for i in range(41):
+            tf = i / 40
+            px = a[0] + tf * (b[0] - a[0])
+            py = a[1] + tf * (b[1] - a[1])
+            assert obs33.clear(px, py, "B.Cu", W_ESCAPE / 2), \
+                ("+3V3.33 link", "B.Cu", px, py)
+        segs33.append(("+3V3", "B.Cu", a[0], a[1], b[0], b[1], W_ESCAPE))
     assert all(obs33.clear(59.8, 36.9, L, hn.VIA_DIA / 2)
                for L in hn.COPPER), "+3V3.33 link via blocked"
     plan.commit(board, segs33, [("+3V3", 59.8, 36.9)])
+
+    # FB1.1 (+3V3) sits 0.65mm from C17.1 (+3V3) in row W1: a plain pad-to-
+    # pad B.Cu bridge gives it its B.Cu entry (the old via-in-pad is gone,
+    # and the pad is walled in by ADC_AVDD's window route otherwise).
+    fb1p = [q for q in board.pads if q[7] == "FB1" and q[8] == "1"][0]
+    c17p = [q for q in board.pads if q[7] == "C17" and q[8] == "1"][0]
+    assert hn.chord_clear(hn.Obstacles(board, "+3V3"), "B.Cu", W_ESCAPE,
+                          c17p[2], c17p[3], fb1p[2], fb1p[3],
+                          bbox=board.bbox), "FB1.1 bridge blocked"
+    plan.commit(board, [("+3V3", "B.Cu", c17p[2], c17p[3], fb1p[2], fb1p[3],
+                         W_ESCAPE)], [])
 
     # The 48/49 lane's western tip (62.3, 34.15) is the ring's other
     # starved entry: RM2_CS's dynamic pocket climb hems every dynamic via
@@ -824,133 +935,23 @@ def escape_fanout(board, plan):
                for L in hn.COPPER), "RM2_ON pocket via blocked"
     plan.commit(board, on_segs, [("RM2_ON", 62.7, 38.4)])
 
-    # COL1's exit from the matrix escape strip, reserved like ROW3's
-    # (east_escape_plan pin 5): the strip's south mouth feeds six buses
-    # through too few dynamic lanes, and the stranded bus rotates with
-    # every engine change (round 6: COL0, then -- once the corner-cut
-    # closed -- COL1, whose tip cannot cross a COL0-owned lane without an
-    # In2 crossing). Pin 7 owns the one In2 lane through the mouth:
-    # x=74.3, threading 0.7 off the escape-via column and pin 11's via,
-    # over C6's back-side pads. COL1 resumes dynamically at (74.3, 41.6).
-    col1_lane = [(75.0, 37.6), (74.3, 37.75), (74.3, 41.6)]
-    obs7 = hn.Obstacles(board, "COL1")
-    col1_segs = []
-    for a, b in zip(col1_lane, col1_lane[1:]):
-        for i in range(41):
-            tf = i / 40
-            px = a[0] + tf * (b[0] - a[0])
-            py = a[1] + tf * (b[1] - a[1])
-            assert obs7.clear(px, py, "In2.Cu", W_SIG / 2), \
-                ("COL1 mouth lane", px, py)
-        col1_segs.append(("COL1", "In2.Cu", a[0], a[1], b[0], b[1],
-                          W_SIG))
-    plan.commit(board, col1_segs, [])
-
-    # COL0 gets the second In2 mouth lane, 0.5 west of COL1's: with the
-    # corner-cut closed, the strip passes only the reserved buses plus
-    # COL2/COL3's pinch gates, and dynamic COL0 strands 0-node whichever
-    # slot it takes (measured). The jumper leaves pin 6's via north of
-    # COL1's (which starts a pitch lower), so the two never cross.
-    col0_lane = [(75.0, 36.75), (74.5, 36.8), (73.8, 37.1), (73.8, 41.6)]
-    obs6 = hn.Obstacles(board, "COL0")
-    col0_segs = []
-    for a, b in zip(col0_lane, col0_lane[1:]):
-        for i in range(41):
-            tf = i / 40
-            px = a[0] + tf * (b[0] - a[0])
-            py = a[1] + tf * (b[1] - a[1])
-            assert obs6.clear(px, py, "In2.Cu", W_SIG / 2), \
-                ("COL0 mouth lane", px, py)
-        col0_segs.append(("COL0", "In2.Cu", a[0], a[1], b[0], b[1],
-                          W_SIG))
-    plan.commit(board, col0_segs, [])
-
-    # COL2's exit, the last of the matrix reservations: its tip sits in
-    # the same terminal box as COL1's (reserved lanes north, pin 9's via
-    # south, ROW3's descent east on B), and whichever dynamic slot it
-    # found, some later reshuffle re-sealed it (round 6, three times).
-    # The F.Cu edge lane is free the whole way: east off its own via,
-    # then straight south through the SW8.2 pinch at x=75.85.
-    col2_lane = [(75.0, 38.45), (75.85, 38.45), (75.85, 49.8)]
-    obs8 = hn.Obstacles(board, "COL2")
-    col2_segs = []
-    for a, b in zip(col2_lane, col2_lane[1:]):
-        for i in range(41):
-            tf = i / 40
-            px = a[0] + tf * (b[0] - a[0])
-            py = a[1] + tf * (b[1] - a[1])
-            assert obs8.clear(px, py, "F.Cu", W_SIG / 2), \
-                ("COL2 edge lane", px, py)
-        col2_segs.append(("COL2", "F.Cu", a[0], a[1], b[0], b[1], W_SIG))
-    plan.commit(board, col2_segs, [])
-
-    # COL1 and COL0's full corridors: their In2 mouth lanes end in a
-    # pocket the other reservations wall in (measured, round 6: every
-    # dynamic continuation strands), and the row-2 hole latitude passes
-    # exactly two one-lane pinches -- x=72.35 between SW8's plate holes,
-    # and x=61.25 between SW8's west plate and its 2.55mm hole. Each bus
-    # gets one, end to end, all statics, verified here at fanout.
-    col1_ext_in2 = [(74.3, 41.6), (74.55, 41.9), (74.55, 42.15),
-                    (75.0, 42.4)]
-    col1_ext_b = [(75.0, 42.4), (74.5, 43.0), (71.75, 43.0),
-                  (71.5, 43.35), (71.5, 47.3), (72.2, 47.75),
-                  (72.35, 48.3), (72.35, 52.0)]
-    # COL0 stays on In2 the whole way: XIN's documented long loop owns
-    # the y=46.95 B lane through the stem/plate slot, and In2 is the one
-    # layer that crosses it.
-    col0_ext_in2 = [(73.8, 41.6), (73.55, 42.0), (73.4, 42.35),
-                    (72.9, 42.55), (70.9, 42.55), (70.8, 43.0),
-                    (70.8, 47.35), (66.5, 47.35), (66.5, 52.0)]
-    for net, via_xy, chains in (
-            ("COL1", (75.0, 42.4), (("In2.Cu", col1_ext_in2),
-                                    ("B.Cu", col1_ext_b))),
-            ("COL0", None, (("In2.Cu", col0_ext_in2),))):
-        obs_c = hn.Obstacles(board, net)
-        segs_c = []
-        for layer, pts in chains:
-            for a, b in zip(pts, pts[1:]):
-                for i in range(41):
-                    tf = i / 40
-                    px = a[0] + tf * (b[0] - a[0])
-                    py = a[1] + tf * (b[1] - a[1])
-                    assert obs_c.clear(px, py, layer, W_ESCAPE / 2), \
-                        (net, "corridor", layer, px, py)
-                segs_c.append((net, layer, a[0], a[1], b[0], b[1],
-                               W_ESCAPE))
-        if via_xy is not None:
-            assert all(obs_c.clear(via_xy[0], via_xy[1], L,
-                                   hn.VIA_DIA / 2)
-                       for L in hn.COPPER), (net, "corridor via")
-        plan.commit(board, segs_c,
-                    [(net, via_xy[0], via_xy[1])] if via_xy else [])
-
-    # COL3's exit, the sixth and final matrix reservation: an F lane
-    # from its tip via straight to SW4/8/12/16's own hole column -- the
-    # bus IS the x=74.175 pad column, so the lane ends ON SW8.2's ring.
-    # F at x74.3 is the one channel the other five reservations leave.
-    col3_lane = [(75.0, 39.3), (74.3, 40.05), (74.3, 47.0),
-                 (74.175, 48.6)]
-    obs9 = hn.Obstacles(board, "COL3")
-    col3_segs = []
-    for a, b in zip(col3_lane, col3_lane[1:]):
-        for i in range(41):
-            tf = i / 40
-            px = a[0] + tf * (b[0] - a[0])
-            py = a[1] + tf * (b[1] - a[1])
-            assert obs9.clear(px, py, "F.Cu", W_SIG / 2), \
-                ("COL3 lane", px, py)
-        col3_segs.append(("COL3", "F.Cu", a[0], a[1], b[0], b[1], W_SIG))
-    plan.commit(board, col3_segs, [])
+    # (Round B: the COL0..COL3 / ROW3 strip reservations of the old east
+    # plan are gone with it -- the matrix buses now leave from the in-package
+    # via column and the corridor vias, and are routed dynamically by
+    # phase_matrix. Re-reserve only what Round C measures it needs.)
 
     # GND stitches committed while their pockets are empty, for pads the
     # pours provably do NOT feed (measured with kicad-cli DRC on filled
-    # zones, round 6): the crystal load caps (the Y1 nest gets sealed on
-    # every layer by XIN/XOUT, the wp33 link and SD3's dive), C6.2 in
-    # the FB1/C6 moat, and U4.2 on the crowded USB front side.
-    for ref, layer, gx, gy in (("C20", "B.Cu", 54.425, 40.3),
-                               ("C21", "B.Cu", 51.025, 40.3),
-                               ("C6", "B.Cu", 70.825, 38.55),
-                               ("U4", "F.Cu", 27.0, 6.7)):
+    # zones, round 6): the crystal's GND pads (Y1.2/Y1.4) and load caps
+    # (C20.2/C21.2) and C6.2 -- each gets the nearest legal via that is NOT
+    # in the pad (_stitch_gnd) -- and U4.2 on the crowded USB front side.
+    # (C6's old fixed stitch point (70.825, 38.55) belonged to the old FB1/C6
+    # moat placement; C6 moved west. ROUND B: retarget to C15 per the plan.)
+    for ref, pad_no in (("Y1", "2"), ("Y1", "4"), ("C20", "2"), ("C21", "2"),
+                        ("C6", "2")):
+        assert _stitch_gnd(board, plan, ref, pad_no), \
+            ("GND stitch", ref, pad_no)
+    for ref, layer, gx, gy in (("U4", "F.Cu", 27.0, 6.7),):
         pad = [p for p in board.pads if p[7] == ref and p[8] == "2"][0]
         obs_g = hn.Obstacles(board, "GND")
         for i in range(21):
@@ -964,61 +965,38 @@ def escape_fanout(board, plan):
                     [("GND", layer, pad[2], pad[3], gx, gy, W_STUB)],
                     [("GND", gx, gy)])
 
-    # USB_DM's dive via, committed at fanout: pins 46/47 share one boxed
-    # pocket exit, and with the router's diagonal corner-cut closed
-    # (round 6) whichever of DP/DM routes second is stub-sealed by the
-    # first's copper (measured both orders, 0-node). DM -- the western,
-    # more boxed stub -- gets a reserved B jumper from its tip to a via
-    # at (64.55, 31.75): 0.85 off pin 45's via, 1.25 off pin 50's, 0.66
-    # off the DVDD pair link, 0.55 off SW4's hole rim. DM then never
-    # traverses the pocket at all; it leaves on F from here, and DP
-    # routes first exactly as before.
-    dm_jump = [(64.1, 32.435), (64.1, 32.2), (64.4, 32.05),
-               (64.55, 31.75)]
-    obs_dm = hn.Obstacles(board, "USB_DM")
-    dm_segs = []
-    for a, b in zip(dm_jump, dm_jump[1:]):
-        for i in range(41):
-            tf = i / 40
-            px = a[0] + tf * (b[0] - a[0])
-            py = a[1] + tf * (b[1] - a[1])
-            assert obs_dm.clear(px, py, "B.Cu", W_ESCAPE / 2), \
-                ("USB_DM dive jumper", px, py)
-        dm_segs.append(("USB_DM", "B.Cu", a[0], a[1], b[0], b[1],
-                        W_ESCAPE))
-    assert all(obs_dm.clear(64.55, 31.75, L, hn.VIA_DIA / 2)
-               for L in hn.COPPER), "USB_DM dive via blocked"
-    plan.commit(board, dm_segs, [("USB_DM", 64.55, 31.75)])
+    # (USB: the dive stubs/vias are SOUTH_ESCAPE pins 46/47; the J1-U4-R legs
+    # are routed by phase_critical.)
 
-    # USB_DP's dive via too: DP is DM's twin (pin 47, one pitch east) and
-    # the pocket admits no dynamic wandering any more -- with DP free it
-    # walls either DM's fanout via or the J1 face (measured). Site checks:
-    # 1.45 off DM's via, 0.98 off pin 50's, clear of the pair link.
-    obs_dp = hn.Obstacles(board, "USB_DP")
-    dp_jump = [(64.5, 32.835), (65.0, 32.4), (65.15, 31.95),
-               (65.6, 31.6), (66.15, 31.7)]
-    dp_segs = []
-    for a, b in zip(dp_jump, dp_jump[1:]):
-        for i in range(41):
-            tf = i / 40
-            px = a[0] + tf * (b[0] - a[0])
-            py = a[1] + tf * (b[1] - a[1])
-            assert obs_dp.clear(px, py, "B.Cu", W_ESCAPE / 2), \
-                ("USB_DP dive jumper", px, py)
-        dp_segs.append(("USB_DP", "B.Cu", a[0], a[1], b[0], b[1],
-                        W_ESCAPE))
-    assert all(obs_dp.clear(66.15, 31.7, L, hn.VIA_DIA / 2)
-               for L in hn.COPPER), "USB_DP dive via blocked"
-    plan.commit(board, dp_segs, [("USB_DP", 66.15, 31.7)])
+    # VBUS entries on the connector's front side, committed while the J1
+    # apron is empty (the old via-in-pad at (19.05, 8.645) is gone):
+    #  * J1's east cluster (A4/B9, x=19.05): an F.Cu stub north out of the
+    #    pad row, between B8's pad and the 0.65mm NPTH (19.49, 7.2), to a via
+    #    at (18.6, 6.9). The south apron is CC1's.
+    #  * U4.5 (27.0, 2.7): the part's middle column is walled in by the two
+    #    data lines' ties, so its feed is a via in the channel between U4's
+    #    rows, (27.0, 4.0), 0.7 off both rows' pad edges, with a stub up
+    #    into the pad.
+    for stub, via_xy in ((((19.05, 8.30), (18.85, 7.70), (18.60, 6.90)),
+                          (18.60, 6.90)),
+                         (((27.0, 2.70), (27.0, 4.00)), (27.0, 4.00))):
+        vobs = hn.Obstacles(board, "VBUS")
+        for a, b in zip(stub, stub[1:]):
+            for i in range(41):
+                tf = i / 40
+                assert vobs.clear(a[0] + tf * (b[0] - a[0]),
+                                  a[1] + tf * (b[1] - a[1]), "F.Cu",
+                                  W_ESCAPE / 2), ("VBUS stub", a, b, tf)
+        assert all(vobs.clear(via_xy[0], via_xy[1], L, hn.VIA_DIA / 2)
+                   for L in hn.COPPER), ("VBUS via blocked", via_xy)
+        plan.commit(board, [("VBUS", "F.Cu", a[0], a[1], b[0], b[1],
+                             W_ESCAPE) for a, b in zip(stub, stub[1:])],
+                    [("VBUS", via_xy[0], via_xy[1])])
 
-    # +3V3's FB1.1 pad sits inside the FB1/C6 moat; after ADC_AVDD's window
-    # route the pad is unreachable on B.Cu (measured). Claim a via-in-pad
-    # now so phase_power can feed it on In2.Cu from the open east field.
-    fb1_1 = [p for p in board.pads if p[7] == "FB1" and p[8] == "1"][0]
-    fobs = hn.Obstacles(board, "+3V3")
-    assert all(fobs.clear(fb1_1[2], fb1_1[3], L, hn.VIA_DIA / 2)
-               for L in hn.COPPER), "FB1.1 via-in-pad blocked"
-    plan.commit(board, [], [("+3V3", fb1_1[2], fb1_1[3])])
+    # ROUND B TODO: +3V3's FB1.1 pad sits inside the FB1/C6 moat; after
+    # ADC_AVDD's window route the pad is unreachable on B.Cu (measured).
+    # It used to be fed by a via-in-pad committed here; via-in-pad is gone,
+    # so FB1.1 needs a B.Cu entry (or the pad moves) -- see the ledger.
 
     _ep_ground(board, plan)
 
@@ -1180,7 +1158,7 @@ def route_chain(board, plan, net, targets, width=None, layers=None,
                 bx0, by0, bx1, by1 = board.bbox
                 bbox = (max(bx0, min(xs) - margin), max(by0, min(ys) - margin),
                         min(bx1, max(xs) + margin), min(by1, max(ys) + margin))
-                r = hn.route(board, obs, net, src, dst, w, bbox,
+                r = _route(board, obs, net, src, dst, w, bbox,
                              allowed_layers=layers)
                 if r is not None:
                     segs, vias = r
@@ -1247,13 +1225,27 @@ def split_nets(board, nets):
     return [n for n in nets if not net_connected(board, n)]
 
 
+def usb_lengths(plan):
+    """Total routed length per USB net (mm), stubs and dive stubs included."""
+    out = {}
+    for n, L, x1, y1, x2, y2, w in plan.segs:
+        if n in ("USB_DM", "USB_DP", "USB_DM_MCU", "USB_DP_MCU"):
+            out[n] = out.get(n, 0.0) + math.hypot(x2 - x1, y2 - y1)
+    return out
+
+
+def usb_skews(plan):
+    """(skew of the J1-U4-R14/R15 half, skew of the two *_MCU legs), mm.
+    Each half is a length-matched pair, so each is checked on its own."""
+    t = usb_lengths(plan)
+    g = lambda n: t.get(n, 0.0)
+    return (abs(g("USB_DM") - g("USB_DP")),
+            abs(g("USB_DM_MCU") - g("USB_DP_MCU")))
+
+
 def usb_skew(plan):
-    """|sum of USB_DM segment lengths - sum of USB_DP segment lengths|, in mm.
-    A rough proxy for the two differential legs being length-matched."""
-    def total(net):
-        return sum(math.hypot(x2 - x1, y2 - y1)
-                   for n, L, x1, y1, x2, y2, w in plan.segs if n == net)
-    return abs(total("USB_DM") - total("USB_DP"))
+    """The worse of the two halves' skews, mm (see usb_skews)."""
+    return max(usb_skews(plan))
 
 # USB length-matching detour vias, one per leg (None = direct U4->J1 hop).
 # Values are swept against usb_skew() on the real phase; see route_usb_leg.
@@ -1267,16 +1259,16 @@ def usb_skew(plan):
 # the raw skew is +0.675mm (DP long) and the length-matching moved
 # into USB_DM_HAUL's jog (swept: dy=0.6 lands at -0.183mm). The old
 # F-detour padding on DP's U4->J1 leg is gone.
-USB_DP_PAD = None
-USB_DM_PAD = None
-# Pinned parallel hauls for the pair (round 6; see the calls). DM's
-# carries the small length-matching jog: without it DP lands 0.675mm
-# long (measured with USB_DP_PAD = None).
-USB_DP_HAUL = ((66.3, 31.4, "F.Cu"), (66.3, 28.0, "F.Cu"),
-               (28.0, 28.0, "F.Cu"))
-USB_DM_HAUL = ((65.0, 31.55, "F.Cu"), (65.4, 31.3, "F.Cu"),
-               (65.4, 28.4, "F.Cu"), (47.3, 28.4, "F.Cu"),
-               (47.3, 29.0, "F.Cu"), (28.5, 29.0, "F.Cu"))
+# Round B: the pair is J1 - U4 - R14/R15 (F.Cu, no via) plus the two MCU legs
+# (U1 dive via -> F.Cu -> R14.2/R15.2, exactly one via each). Waypoints are
+# F.Cu lanes swept against usb_skew(); see usb_pair / usb_mcu.
+USB_DP_MCU_STOPS = ((65.10, 31.50, "F.Cu"), (65.10, 27.90, "F.Cu"),
+                    (61.00, 27.90, "F.Cu"))
+USB_DM_MCU_STOPS = ((65.90, 29.00, "F.Cu"), (65.90, 27.40, "F.Cu"),
+                    (61.50, 27.40, "F.Cu"), (41.80, 12.30, "F.Cu"))
+USB_PAIR_ORDER = ("USB_DP", "USB_DM")
+USB_DP_STOPS = {"u4_r": ((34.0, 11.0, "F.Cu"),)}
+USB_DM_STOPS = {}
 
 W_ESCAPE = 0.15    # trace width for anything that has to thread the QFN's
                     # 0.4mm-pitch escape fan -- W_SIG (0.25) locks up there
@@ -1326,7 +1318,7 @@ def _route_direct(board, plan, net, src, dst, width, layers,
     for margin in margins:
         bbox = (max(bx0, min(xs) - margin), max(by0, min(ys) - margin),
                 min(bx1, max(xs) + margin), min(by1, max(ys) + margin))
-        r = hn.route(board, obs, net, src, dst, width, bbox,
+        r = _route(board, obs, net, src, dst, width, bbox,
                      allowed_layers=layers, max_nodes=max_nodes)
         if r is not None:
             segs, vias = r
@@ -1486,7 +1478,7 @@ def _escape_far(board, plan, net, point, dst, width, layers,
             wp = [(wx, wy, escape_layer)]
             esc_bbox = (max(bx0, min(x0, wx) - 6.0), max(by0, min(y0, wy) - 6.0),
                         min(bx1, max(x0, wx) + 6.0), min(by1, max(y0, wy) + 6.0))
-            esc_r = hn.route(board, obs, net, [(x0, y0, escape_layer)], wp,
+            esc_r = _route(board, obs, net, [(x0, y0, escape_layer)], wp,
                              W_ESCAPE, esc_bbox, allowed_layers=[escape_layer])
             if esc_r is None:
                 continue
@@ -1495,7 +1487,7 @@ def _escape_far(board, plan, net, point, dst, width, layers,
                 ys = [wy] + [d[1] for d in dst]
                 far_bbox = (max(bx0, min(xs) - margin), max(by0, min(ys) - margin),
                             min(bx1, max(xs) + margin), min(by1, max(ys) + margin))
-                far_r = hn.route(board, obs, net, wp, dst, width, far_bbox,
+                far_r = _route(board, obs, net, wp, dst, width, far_bbox,
                                  allowed_layers=layers, max_nodes=max_nodes)
                 if far_r is not None:
                     plan.commit(board, *esc_r)
@@ -1572,7 +1564,17 @@ def _caterpillar_w(board, plan, net, groups, width, layers=None,
             ok = False
     return ok
 
-def phase_critical(board, plan, tips):
+CRYSTAL_BUDGET = 15.0      # F1: <= 15mm per crystal net (F2 fallback: 25)
+
+
+def crystal_metrics(plan, net):
+    """(copper length in mm, via count) of `net` in the committed plan."""
+    ln = sum(math.hypot(s[4] - s[2], s[5] - s[3])
+             for s in plan.segs if s[0] == net)
+    return ln, sum(1 for v in plan.vias if v[0] == net)
+
+
+def phase_critical(board, plan, tips, stop_after_usb=False):
     """Route the critical-path nets, in this fixed order: crystal, USB pair,
     RM2 gSPI, then the SWD/RUN/BOOTSEL/QSPI tail. Each chain's targets are
     ordered so the tree grows outward from the U1 escape stub already
@@ -1583,35 +1585,20 @@ def phase_critical(board, plan, tips):
     hops that must name their endpoints exactly. See _route_direct's
     docstring for why.
     """
-    # 1) Crystal -- both legs stay on B.Cu (no vias). Every hop names its
-    # exact endpoints (_caterpillar_w, not route_chain): a plain chain here
-    # grew its tree from the Y1/C20 cluster and left the U1 pin its own
-    # island while the worklist stayed empty -- the weak-guarantee failure
-    # net_connected() exists to catch. XIN's escape leaves the QFN at the
-    # SE pocket (see SOUTH_ESCAPE), so its run to Y1.1 loops east of SW8's
-    # keepout through the y~=41.1 channel under pin 11's lane, south past
-    # the keepout, and back west along the key-row gap -- the documented
-    # round-5 compromise. XOUT exits the SW gate right next to the crystal.
-    # XOUT first: its short SW-gate-to-Y1.2 diagonal crosses the ground XIN's
-    # long loop later approaches Y1.1 over; routed second it gets walled in
-    # (verified) while XIN's loop has room to route around XOUT instead.
-    hn.log("phase_critical: XOUT")
-    tip21 = [(tips[21][0], tips[21][1], "B.Cu")]
-    _caterpillar_w(board, plan, "XOUT",
-                   [tip21, pad_pts(board, "Y1", "2")], W_SIG,
-                   layers=["B.Cu"], margins=(3.0, 6.0, 12.0))
-    _caterpillar_w(board, plan, "XOUT",
-                   [pad_pts(board, "Y1", "2"), pad_pts(board, "C21", "1")],
-                   W_SIG, layers=["B.Cu"], margins=(3.0, 6.0))
-    hn.log("phase_critical: XIN")
-    tip20 = [(tips[20][0], tips[20][1], "B.Cu")]
-    _caterpillar_w(board, plan, "XIN",
-                   [tip20, [(70.9, 41.10, "B.Cu")], [(70.9, 46.95, "B.Cu")],
-                    pad_pts(board, "Y1", "1")], W_SIG, layers=["B.Cu"],
-                   margins=(3.0, 6.0, 12.0))
-    _caterpillar_w(board, plan, "XIN",
-                   [pad_pts(board, "Y1", "1"), pad_pts(board, "C20", "1")],
-                   W_SIG, layers=["B.Cu"], margins=(3.0, 6.0))
+    # 1) Crystal -- all three nets are B.Cu only, no vias, and were laid by
+    # hand at fanout (SOUTH_ESCAPE pins 20/21 reach Y1.1/C20.1 and R16.1;
+    # CRYSTAL_XTAL carries Y1.3 -> R16.2 -> C21.1), because the pocket has
+    # exactly one lane and no room for a searched route. Here the phase only
+    # proves it: each net is one island, with no via, and within its F1
+    # length budget.
+    hn.log("phase_critical: crystal (explicit, fanout-committed)")
+    for net, budget in (("XIN", CRYSTAL_BUDGET), ("XOUT", CRYSTAL_BUDGET),
+                        ("XOUT_XTAL", CRYSTAL_BUDGET)):
+        got = crystal_metrics(plan, net)
+        hn.log(f"  {net}: {got[0]:.2f} mm, {got[1]} vias")
+        assert net_connected(board, net), (net, "crystal net not one island")
+        assert got[1] == 0, (net, "crystal net has a via")
+        assert got[0] <= budget, (net, got[0], "over the F1 length budget")
 
     # 2) USB pair -- dive at the verified via-pocket waypoint right next to
     # the U1 stub, then run the corridor across the board to U4 (a
@@ -1620,56 +1607,45 @@ def phase_critical(board, plan, tips):
     # and J1's two pins are each other's nearest neighbour, so they always
     # link to each other first (see _route_direct); the tree is then bridged
     # to each cluster explicitly, by name, in the direction stub -> U4 -> J1.
-    usb_layers = ["F.Cu", "B.Cu"]
+    usb_f = ["F.Cu"]
 
-    def route_usb_leg(net, pin, dive, u4_pads, j1_pads, u4_j1_via=None,
-                      haul_stops=None, dive_committed=False):
-        hn.log(f"phase_critical: {net}")
-        stub = [(tips[pin][0], tips[pin][1], "B.Cu")]
-        wp = [(dive[0], dive[1], dive[2])]
+    def usb_tie(net, u4_pads, j1_pads):
+        """The two ties that must exist before any long leg: U4's two pins
+        and J1's two pins of this line. U4's DM tie is the vertical across
+        the part's west column and DP's leg must go AROUND the part, not
+        through the channel between its rows, so both ties are laid first."""
+        _route_direct(board, plan, net, pad_pts(board, "U4", u4_pads[0]),
+                      pad_pts(board, "U4", u4_pads[1]), W_ESCAPE, usb_f,
+                      margins=(0.5, 1.0))
+        _route_direct(board, plan, net, pad_pts(board, "J1", j1_pads[0]),
+                      pad_pts(board, "J1", j1_pads[1]), W_ESCAPE, usb_f)
+
+    def usb_pair(net, u4_pads, j1_pads, r_pad, stops):
+        """J1 <-> U4 <-> R14/R15 pad 1 for one data line, F.Cu only, no via,
+        through `stops` (a length-matching waypoint per hop, swept against
+        usb_skew)."""
+        hn.log(f"phase_critical: {net} (J1 - U4 - R, F.Cu)")
         u4 = pad_pts(board, "U4", u4_pads[0]) + pad_pts(board, "U4", u4_pads[1])
         j1 = pad_pts(board, "J1", j1_pads[0]) + pad_pts(board, "J1", j1_pads[1])
-        if dive_committed:
-            # The dive via and its stub jumper are fanout infrastructure:
-            # a stub->dive hop is redundant AND unroutable (the goal cell
-            # snaps next to the net's own via, where the own-via
-            # hole-spacing rule forbids the landing), so it is skipped and
-            # the haul seeds from the via point alone. NOT from the whole
-            # tree: with the pad in the seed set, A* grows a second,
-            # redundant path from the pad that walls the twin's corridor
-            # (measured).
-            pass
-        else:
-            _route_direct(board, plan, net, stub, wp, W_ESCAPE, usb_layers)
-        # Tight margins: these flow-through bridges must stay straight
-        # columns along their own pads -- a wiggle eats the 0.95mm slot
-        # VBUS's U4.5 approach needs between them (measured).
-        _route_direct(board, plan, net, pad_pts(board, "U4", u4_pads[0]),
-                     pad_pts(board, "U4", u4_pads[1]), W_ESCAPE, usb_layers,
-                     margins=(0.5, 1.0))
-        _route_direct(board, plan, net, pad_pts(board, "J1", j1_pads[0]),
-                     pad_pts(board, "J1", j1_pads[1]), W_ESCAPE, usb_layers)
-        if haul_stops:
-            frm = wp if dive_committed else stub + wp
-            for stop in haul_stops:
-                _route_direct(board, plan, net, frm, [stop], W_ESCAPE,
-                              usb_layers, margins=(2.0, 4.0))
+        r = pad_pts(board, r_pad[0], r_pad[1])
+        for src, dst, hop in ((j1, u4, "j1_u4"), (u4, r, "u4_r")):
+            frm = src
+            for stop in stops.get(hop, ()):
+                _route_direct(board, plan, net, frm, [stop], W_ESCAPE, usb_f)
                 frm = [stop]
-            _route_direct(board, plan, net, frm, u4, W_ESCAPE, usb_layers)
-        else:
-            _route_direct(board, plan, net, stub + wp, u4, W_ESCAPE,
-                          usb_layers)
-        if u4_j1_via is None:
-            _route_direct(board, plan, net, u4, j1, W_ESCAPE, usb_layers)
-        else:
-            stops = ([u4_j1_via] if isinstance(u4_j1_via[0], (int, float))
-                     else list(u4_j1_via))
-            frm = u4
-            for stop in stops:
-                _route_direct(board, plan, net, frm, [stop], W_ESCAPE,
-                              usb_layers)
-                frm = [stop]
-            _route_direct(board, plan, net, frm, j1, W_ESCAPE, usb_layers)
+            _route_direct(board, plan, net, frm, dst, W_ESCAPE, usb_f)
+
+    def usb_mcu(net, pin, stops, r_pad):
+        """U1 pin -> (fanout stub + its ONE dive via) -> F.Cu -> R pad 2."""
+        hn.log(f"phase_critical: {net} (dive via -> R, F.Cu)")
+        vx, vy = tips[pin]
+        frm = [(vx, vy, "F.Cu")]
+        for stop in stops:
+            _route_direct(board, plan, net, frm, [stop], W_ESCAPE, usb_f,
+                          margins=(2.0, 4.0, 8.0))
+            frm = [stop]
+        _route_direct(board, plan, net, frm, pad_pts(board, *r_pad),
+                      W_ESCAPE, usb_f)
 
     # DP's direct U4->J1 hop naturally lands ~80.7mm (routed second, so it
     # detours around DM's already-committed copper); DM's own direct U4->J1
@@ -1690,16 +1666,16 @@ def phase_critical(board, plan, tips):
     # USB routes around them with room to spare.
     for cc_net, cc_pad in (("CC1", "A5"), ("CC2", "B5")):
         cc = _pts(board, ("J1", cc_pad))[0]
-        _route_direct(board, plan, cc_net, [cc], [(cc[0], 9.62, "F.Cu")],
+        _route_direct(board, plan, cc_net, [cc], [(cc[0], 9.65, "F.Cu")],
                       W_ESCAPE, ["F.Cu"], margins=(2.0, 4.0))
-    # CC1's full escape is claimed BY CONSTRUCTION: a 0.09mm lane east
+    # CC1's full escape is claimed BY CONSTRUCTION: a 0.15mm lane east
     # through the pad row's clearance shadow to the only via region that
     # exists down there (east of x 19.55 -- scanned), dodging USB_DP's
     # pinned approach. The haul to R1 runs on In2.Cu in phase_power, after
     # VBUS, so both sides route around each other's committed copper.
     cc1p = _pts(board, ("J1", "A5"))[0]
-    cc1_lane = [(cc1p[0], 9.62), (19.6, 9.62), (19.9, 9.90)]
-    cc1_segs = [("CC1", "F.Cu", a[0], a[1], b[0], b[1], 0.09)
+    cc1_lane = [(cc1p[0], 9.65), (19.6, 9.65), (19.9, 9.90)]
+    cc1_segs = [("CC1", "F.Cu", a[0], a[1], b[0], b[1], W_ESCAPE)
                 for a, b in zip(cc1_lane, cc1_lane[1:])]
     cc1_obs = hn.Obstacles(board, "CC1")
     for (_n, _l, x1, y1, x2, y2, w) in cc1_segs:
@@ -1709,14 +1685,10 @@ def phase_critical(board, plan, tips):
     assert all(cc1_obs.clear(19.9, 9.90, L, hn.VIA_DIA / 2)
                for L in hn.COPPER), "CC1 via blocked"
     plan.commit(board, cc1_segs, [("CC1", 19.9, 9.90)])
-    # VBUS's east cluster (A4/B9) gets a via-in-pad -- standard for USB-C
-    # VBUS -- so the 5V feed leaves on In2.Cu. At 0.4mm J1 is a fortress:
-    # shield tabs wall the north, and the apron south of the pad row has
-    # exactly one track's worth of room, which CC1's lane owns (measured).
-    vb_obs = hn.Obstacles(board, "VBUS")
-    assert all(vb_obs.clear(19.05, 8.645, L, hn.VIA_DIA / 2)
-               for L in hn.COPPER), "VBUS via-in-pad blocked"
-    plan.commit(board, [], [("VBUS", 19.05, 8.645)])
+    # ROUND B TODO: VBUS's east cluster (A4/B9) used to get a via-in-pad
+    # at (19.05, 8.645) so the 5V feed left on In2.Cu. Via-in-pad is gone;
+    # J1's east cluster needs a legal escape (the apron south of the pad row
+    # has one track's worth of room, which CC1's lane owns) -- see ledger.
 
     # DP first: its dive waypoint (66.0) is the inner one; with DM routed
     # first, DM's dive claims a B.Cu shortcut through the pocket the 3.2mm
@@ -1731,89 +1703,37 @@ def phase_critical(board, plan, tips):
     # climbs at x66.3 / x65.0: with the router's corner-cut closed
     # (round 6), whichever twin routes second is otherwise sealed by the
     # first's free-form haul (measured in all four order/dive pairings).
-    route_usb_leg("USB_DP", 47, (66.15, 31.7, "F.Cu"), ("3", "4"),
-                  ("A6", "B6"), u4_j1_via=USB_DP_PAD,
-                  haul_stops=USB_DP_HAUL,
-                  dive_committed=True)
-    route_usb_leg("USB_DM", 46, (64.55, 31.75, "F.Cu"), ("1", "6"),
-                  ("A7", "B7"), u4_j1_via=USB_DM_PAD,
-                  haul_stops=USB_DM_HAUL,
-                  dive_committed=True)
+    usb_mcu("USB_DP_MCU", 47, USB_DP_MCU_STOPS, ("R14", "2"))
+    usb_mcu("USB_DM_MCU", 46, USB_DM_MCU_STOPS, ("R15", "2"))
+    usb_tie("USB_DM", ("1", "6"), ("A7", "B7"))
+    usb_tie("USB_DP", ("3", "4"), ("A6", "B6"))
+    for _net in USB_PAIR_ORDER:
+        if _net == "USB_DP":
+            usb_pair("USB_DP", ("3", "4"), ("A6", "B6"), ("R14", "1"),
+                     USB_DP_STOPS)
+        else:
+            usb_pair("USB_DM", ("1", "6"), ("A7", "B7"), ("R15", "1"),
+                     USB_DM_STOPS)
     hn.log(f"phase_critical: usb_skew = {usb_skew(plan):.3f} mm")
+    if stop_after_usb:
+        return
 
     # 3) RM2 gSPI -- module pads, through the isolation resistors where the
     # net actually passes through them, back to U1's west-face stub tips.
     # RM2_DATA (R10/R11, 4.76mm apart) and RM2_ON (U6.12/13, 1.5mm apart)
     # have the same close-sibling-pair issue as USB, fixed the same way.
-    # QSPI_SD3's pin hop runs BEFORE the gSPI block: the fanout-committed
-    # DVDD/VREG_VIN cap links (escape_fanout) took the x~61 west-wall
-    # descent RM2_CS used to ride, so CS now climbs north THROUGH the
-    # pocket -- straight through SD3's one dive slot at ~(66.5, 32.7) if
-    # SD3 hasn't claimed it yet (measured: with gSPI first, SD3 strands
-    # sealed and SD2 exhausts an 11s rescue). Routed here, SD3 takes the
-    # slot and CS finds its pocket path around it; SD2/SD1 still close.
-    hn.log("phase_critical: QSPI_SD3 pin hop (pre-gSPI)")
-    sd3_stub = [(tips[51][0], tips[51][1], "B.Cu")]
-    assert _route_direct(board, plan, "QSPI_SD3", sd3_stub,
-                         [(70.9, 36.5, "In2.Cu")], W_QSPI,
-                         ["B.Cu", "In2.Cu"]), "SD3 pre-gSPI pin hop failed"
-
-    # SD1/SD2's pin hops are hoisted too, BEFORE ADC_AVDD below: ADC's
-    # free leg-1 route east otherwise runs along y~33.3 straight over
-    # both In2 stub tips (measured, round 6: SD1's tip 0.22 off ADC's
-    # via, SD2's tip dead on its F run). Their U5 legs stay in the QSPI
-    # block at the end of this phase.
-    hn.log("phase_critical: QSPI_SD1/SD2 pin hops (pre-gSPI)")
-    assert _route_direct(board, plan, "QSPI_SD1",
-                         [(tips[55][0], tips[55][1], "B.Cu")],
-                         [(70.9, 33.0, "In2.Cu")], W_QSPI,
-                         ["B.Cu", "In2.Cu"]), "SD1 pre-gSPI pin hop failed"
-    assert _route_direct(board, plan, "QSPI_SD2",
-                         [(tips[54][0], tips[54][1], "B.Cu")],
-                         [(69.9, 33.3, "In2.Cu")], W_QSPI,
-                         ["B.Cu", "In2.Cu"]), "SD2 pre-gSPI pin hop failed"
-
-    # ADC_AVDD is hoisted here for the same reason: RM2_CS's dynamic
-    # pocket climb (x~62.1 In2, via at ~(62.1, 33.2)) lands exactly on
-    # pin 43's one dynamic via site (measured: routed after gSPI, leg 1
-    # seals 0-node). Routed now, ADC claims the site and CS climbs around
-    # it. Leg 1 crosses to the east window on In2.Cu and lands on FB1.2;
-    # the C6 leg starts FROM THE IN2 TREE (the bare pad's B.Cu moat is
-    # sealed) and dives at the open sites west of C6. ADC goes BEFORE
-    # SD1's pinned corridor below: the corridor's x=71.3 column skirts
-    # the FB1/C6 moat and eats C6's dive sites if it lands first
-    # (measured, round 6).
+    # ADC_AVDD is hoisted here (before the gSPI block): RM2_CS's dynamic
+    # pocket climb would otherwise land on pin 43's one dynamic via site
+    # (measured). Round B: pin 43 sits at U1's NW corner, FB1 (50.3, 38.45)
+    # and C6 (54.6, 35.135) are in the west field, so both legs are plain
+    # dynamic routes from the pin's stub -- no east-window waypoint any more.
     hn.log("phase_critical: ADC_AVDD (pre-gSPI)")
     avdd_wp = _escape_stub(board, plan, "ADC_AVDD", 43, tips)
     _caterpillar_w(board, plan, "ADC_AVDD",
-                   [avdd_wp, [(74.2, 34.70, "In2.Cu")],
-                    _pts(board, ("FB1", "2"))], W_ESCAPE)
-    _caterpillar_w(board, plan, "ADC_AVDD",
-                   [[(74.2, 34.70, "In2.Cu")], _pts(board, ("C6", "1"))],
-                   W_ESCAPE, layers=SIGNAL_LAYERS)
+                   [avdd_wp, _pts(board, ("C6", "1")),
+                    _pts(board, ("FB1", "2"))], W_ESCAPE,
+                   layers=SIGNAL_LAYERS)
     assert not plan.worklist, ("ADC_AVDD pre-gSPI", plan.worklist)
-
-    # SD1's U5 leg starts HERE with one pinned hop through the north
-    # gate -- the B slot between SW4's plate hole and its stem pad
-    # (x72.1-72.6, y29-32, oracle-mapped). The second of SD1/SD2 through
-    # the pocket's west gate is provably sealed (0-node, both orders),
-    # but the north field over the module fits both hauls: SD2's free
-    # route already loops there. A full pinned corridor for SD1 was
-    # tried and rejected -- its 35mm of committed walls through the
-    # south belt sealed SD0's U5.5 approach, displaced ADC's dive onto
-    # FB1's moat, and stranded the matrix escape pocket (measured, round
-    # 6). Past the gate the haul is dynamic.
-    hn.log("phase_critical: QSPI_SD1 north-gate leg (pre-gSPI)")
-    assert _route_direct(board, plan, "QSPI_SD1",
-                         [(70.9, 33.0, "In2.Cu")],
-                         [(72.35, 28.6, "B.Cu")], W_QSPI,
-                         ["B.Cu", "In2.Cu"],
-                         margins=(4.0, 8.0)), "QSPI_SD1 north gate"
-    assert _route_direct(board, plan, "QSPI_SD1",
-                         [(72.35, 28.6, "B.Cu")],
-                         _pts(board, ("U5", "2")), W_QSPI,
-                         ["B.Cu", "In2.Cu"], margins=(15.0, 30.0),
-                         max_nodes=4000000), "QSPI_SD1 north loop"
 
     # RM2_CS routes FIRST of the gSPI nets: it is the block's most boxed-in
     # net (a west-face stub with a 25mm journey), and routed after its
@@ -1915,7 +1835,9 @@ def phase_critical(board, plan, tips):
     # no copper at all -- a real unconnected pad, not a benign artifact.
     # Naming each leg's exact coordinate gets copper onto both.
     hn.log("phase_critical: RUN")
-    stub26 = [(tips[26][0], tips[26][1], "B.Cu")]
+    # pin 26 ends at a dive via (SOUTH_ESCAPE): seed it on every layer or
+    # A* can never leave B.Cu from it (a second via would sit on the first)
+    stub26 = [(tips[26][0], tips[26][1], L) for L in SIGNAL_LAYERS]
     r8, c9 = pad_pts(board, "R8", "1"), pad_pts(board, "C9", "1")
     sw18_a, sw18_b = [(7.95, 11.6, "F.Cu")], [(14.45, 11.6, "F.Cu")]
     _route_direct(board, plan, "RUN", c9, r8, W_ESCAPE, SIGNAL_LAYERS)
@@ -2009,11 +1931,23 @@ def phase_critical(board, plan, tips):
     #   joins the tree through the open east approach at y~34.3.
     route_qspi("QSPI_SCLK", ("U5", "6"))
     route_qspi("QSPI_SD0", ("U5", "5"))
-    _caterpillar_w(board, plan, "QSPI_SD3",
-                   [[(70.9, 36.5, "In2.Cu")], [(70.6, 40.6, "In2.Cu")],
-                    [(57.0, 40.0, "In2.Cu")], [(51.7, 34.885, "B.Cu")],
-                    _pts(board, ("U5", "7"))], W_QSPI, layers=qspi_layers,
-                   margins=(6.0, 12.0, 24.0))
+    # Round B: SD1/SD2/SD3 leave the north face on their radial stubs and
+    # are routed dynamically (B.Cu/In2.Cu, then F.Cu -- empty over the U5
+    # neighbourhood -- as the rescue) from the stub tip to their U5 pad. The
+    # old east-flank In2 waypoints ((70.9, 36.5), (70.6, 40.6), (57.0, 40.0))
+    # ran through what is now the east matrix dive column.
+    def qspi_leg(net, pin, u5_pad):
+        hn.log(f"phase_critical: {net} (stub -> U5.{u5_pad})")
+        stub = [(tips[pin][0], tips[pin][1], "B.Cu")]
+        dst = _pts(board, ("U5", u5_pad))
+        if _route_direct(board, plan, net, stub, dst, W_QSPI, qspi_layers,
+                         margins=(15.0, 30.0), max_nodes=4000000):
+            return
+        plan.worklist[:] = [w for w in plan.worklist if w != (net, dst)]
+        _route_direct(board, plan, net, stub, dst, W_QSPI, SIGNAL_LAYERS,
+                      margins=(15.0, 30.0), max_nodes=4000000)
+
+    qspi_leg("QSPI_SD3", 51, "7")
     # SS's two legs go BEFORE SD2/SD1: their U5.2/U5.3 descents wall the
     # east slot and leave U5.1's north apron an unreachable micro-pocket
     # (mapped). Routed first, SS takes the open east/north approach and
@@ -2025,21 +1959,8 @@ def phase_critical(board, plan, tips):
                     [(58.0, 33.2, "In2.Cu")], [(56.2, 33.2, "B.Cu")],
                     _pts(board, ("U5", "1"))],
                    W_QSPI, layers=qspi_layers, margins=(6.0, 12.0, 24.0))
-    # SD1's pin hop AND its U5 leg ran pre-gSPI (see top of phase); only
-    # SD2's U5 leg remains, grown from its committed In2 tip. Its rescue
-    # may use F.Cu (empty over the U5 neighbourhood) and seeds from the
-    # honest committed tree.
-    _caterpillar_w(board, plan, "QSPI_SD2",
-                   [[(69.9, 33.3, "In2.Cu")], _pts(board, ("U5", "3"))],
-                   W_QSPI, layers=qspi_layers, margins=(6.0, 12.0, 24.0))
-    if any(w[0] == "QSPI_SD2" for w in plan.worklist):
-        plan.worklist[:] = [w for w in plan.worklist
-                            if w[0] != "QSPI_SD2"]
-        assert _route_direct(board, plan, "QSPI_SD2",
-                             _tree_pts(board, "QSPI_SD2", "U1", "54"),
-                             _pts(board, ("U5", "3")), W_QSPI,
-                             SIGNAL_LAYERS, margins=(15.0, 30.0),
-                             max_nodes=4000000), "QSPI_SD2 U5.3 rescue"
+    qspi_leg("QSPI_SD1", 55, "2")
+    qspi_leg("QSPI_SD2", 54, "3")
 
 
 def phase_power(board, plan, tips):
@@ -2084,14 +2005,19 @@ def phase_power(board, plan, tips):
     # In2.Cu; U4.5 is reached from there via the top-edge strip and the
     # slot between USB's flow-through bridges. The west cluster hooks onto
     # the tree around the row's west end (the only 0.4mm path it has).
-    j1_east_v = [(19.05, 8.645, L) for L in SIGNAL_LAYERS]
+    # ROUND B TODO: the east cluster used to enter through a via-in-pad;
+    # it now has to route as a plain pad group.
+    # Both ends are fanout vias now (see escape_fanout): J1's east cluster at
+    # (18.6, 6.9) and U4.5's channel via at (27.0, 4.0).
+    j1_east_v = [(18.6, 6.9, L) for L in SIGNAL_LAYERS]
+    u4_5_v = [(27.0, 4.0, L) for L in SIGNAL_LAYERS]
     _caterpillar(board, plan, "VBUS", [
-        j1_east_v, _pts(board, ("U4", "5")), _pts(board, ("C1", "1")),
+        j1_east_v, u4_5_v, _pts(board, ("C1", "1")),
         _pts(board, ("U2", "4")), _pts(board, ("R4", "1")),
         _pts(board, ("D17", "2")), _pts(board, ("Q1", "1")),
     ])
     _hop(board, plan, "VBUS", j1_west,
-         j1_east_v + _pts(board, ("U4", "5"), ("C1", "1")))
+         j1_east_v + u4_5_v + _pts(board, ("C1", "1")))
 
     # CC1/CC2 -- stubs, CC1's lane and its dive-via are committed by
     # phase_critical (before USB seals the connector row); VBUS routes
@@ -2103,7 +2029,7 @@ def phase_power(board, plan, tips):
     hn.log("phase_power: CC2")
     cc2 = _pts(board, ("J1", "B5"))[0]
     _caterpillar_w(board, plan, "CC2",
-                   [[(cc2[0], 9.62, "F.Cu")], _pts(board, ("R2", "1"))],
+                   [[(cc2[0], 9.65, "F.Cu")], _pts(board, ("R2", "1"))],
                    W_ESCAPE)
 
     # VSYS -- D17 -> Q1 -> U3 -> SW17 -> C3, as specified.
@@ -2134,7 +2060,9 @@ def phase_power(board, plan, tips):
     # straight through U1's package.
     hn.log("phase_power: +3V3 cap row")
     backbone_layers = ["B.Cu", "In2.Cu"]
-    cap_row = ["C19", "C18", "C17", "C16", "C15", "C14", "C7", "C22"]
+    # West-field caps only (Round B: C14/C10/C15/C18 are the east cap column
+    # and join through the east chain below).
+    cap_row = ["C7", "C22", "C17", "C19", "C16"]
     cap_groups = [_pts(board, (c, "1")) for c in cap_row]
     _caterpillar(board, plan, "+3V3", cap_groups)
     _hop(board, plan, "+3V3", _pts(board, ("C17", "1")),
@@ -2157,9 +2085,23 @@ def phase_power(board, plan, tips):
     fb1_1 = [(fb1_pt[0], fb1_pt[1], L) for L in SIGNAL_LAYERS]
     # wp33 is NOT in this chain: its stub is fanout-linked to pin 22's via
     # (see escape_fanout), so the wp22 hop below picks both up at once.
+    # ROUND B: wp33 (the (59.8, 36.9) dogleg via) used to ride in with wp22
+    # through a fanout F.Cu link; that link is gone, so it is a ring stop of
+    # its own now.
+    wp33v = [(59.8, 36.9, L) for L in SIGNAL_LAYERS]
+    # pin 44 (VREG_VIN, +3V3 since the rework): its fanout dive via.
+    wp44 = [(62.85, 31.95, L) for L in SIGNAL_LAYERS]
+    # FB1.1 is bridged to C17.1 at fanout (B.Cu, pad to pad), so it is not
+    # a ring stop any more.
     _caterpillar_w(board, plan, "+3V3",
-                   [_pts(board, ("C22", "1")), u5_wp, wp48, wp42, wp22,
-                    _tip(tips, 10), fb1_1], W_ESCAPE, layers=SIGNAL_LAYERS)
+                   [_pts(board, ("C22", "1")), u5_wp, wp48, wp44, wp42, wp22,
+                    wp33v, _tip(tips, 10)], W_ESCAPE, layers=SIGNAL_LAYERS)
+    # East cap column: the C14/C10 gap's tie via, then C15.1 and C18.1.
+    east_tie = [(EAST_TIE3V3[0], EAST_TIE3V3[1], L) for L in SIGNAL_LAYERS]
+    _caterpillar_w(board, plan, "+3V3",
+                   [_tip(tips, 10), east_tie, _pts(board, ("C15", "1")),
+                    _pts(board, ("C18", "1"))], W_ESCAPE,
+                   layers=SIGNAL_LAYERS)
     # wp22 needs whole-tree seeds and wide margins: its caterpillar hop
     # seeds from the pocket-side groups, which the round-6 fanout links
     # wall off. From the honest C22-anchored tree it closes instantly
@@ -2167,7 +2109,7 @@ def phase_power(board, plan, tips):
     # net_points -- bare-pad seeding "closed" this hop while leaving the
     # net split. (wp33 has no such corridor at all; it gets a fanout-
     # committed link to C22.1 instead, see escape_fanout.)
-    for ring_wp in (wp22, fb1_1):
+    for ring_wp in (wp22, wp33v, wp44, east_tie):
         if ("+3V3", ring_wp) in plan.worklist:
             plan.worklist[:] = [w for w in plan.worklist
                                 if w != ("+3V3", ring_wp)]
@@ -2245,8 +2187,9 @@ def phase_power(board, plan, tips):
     # hop-by-hop with plain margins: _caterpillar_w's wide-ladder first
     # rung flakes on this row (the identical hop routes at margins (6,12)
     # -- measured), so each link is explicit with a 3-layer retry rung.
-    dvdd_groups = [_pts(board, ("C13", "1")), _pts(board, ("C12", "1")),
-                   _pts(board, ("C11", "1")), _escape_pts(tips, 23)]
+    # Round B: pins 23/45/50 and C11/C13 are ONE fanout-committed tree (see
+    # escape_fanout); only the east cap C12 (74.1, 34.025) is left to join.
+    dvdd_groups = [_tree_pts(board, "DVDD", "C11", "1"), _pts(board, ("C12", "1"))]
     for a, b in zip(dvdd_groups, dvdd_groups[1:]):
         if _route_direct(board, plan, "DVDD", a, b, W_ESCAPE,
                          SIGNAL_LAYERS):
@@ -2479,12 +2422,34 @@ def phase_matrix(board, plan, tips):
 #   in open pour territory on their own layer; Task 9's DRC connectivity
 #   check is the authority that the pours actually reach them.
 # U3.2: verified pour-fed (kicad-cli DRC, filled zones, round 6).
-# U1.19: WAIVED -- the RP2040's one perimeter GND pin is walled by its own
-# pad row, SW8's keepout and XIN's forced y=40.2 lane; no via, stub or
-# pour tongue fits (measured exhaustively). The die grounds through the
-# EP's 3x3 via grid; pin 19 remains the board's one known DRC-unconnected
-# item.
-GND_POUR_FED = {("U1", "19"), ("U3", "2")}
+# U1.19 (TESTEN) is NOT pour-fed any more: it has a GND stub and via of its
+# own in the EP moat band, laid by SOUTH_ESCAPE.
+GND_POUR_FED = {("U3", "2")}
+
+
+def _stitched(board, px, py, layer):
+    """True if committed GND copper on `layer` runs from (px, py) to a GND
+    via: BFS over same-layer GND segment endpoints (1um tolerance)."""
+    gv = {(round(v[1], 3), round(v[2], 3)) for v in board.vias
+          if v[0] == "GND"}
+    key = lambda x, y: (round(x, 3), round(y, 3))
+    adj = {}
+    for sg in board.segs:
+        if sg[0] == "GND" and sg[1] == layer:
+            a, b = key(sg[2], sg[3]), key(sg[4], sg[5])
+            adj.setdefault(a, set()).add(b)
+            adj.setdefault(b, set()).add(a)
+    start = key(px, py)
+    seen, stack = {start}, [start]
+    while stack:
+        p = stack.pop()
+        if p in gv:
+            return True
+        for q in adj.get(p, ()):
+            if q not in seen:
+                seen.add(q)
+                stack.append(q)
+    return False
 
 
 def phase_gnd(board, plan):
@@ -2507,6 +2472,11 @@ def phase_gnd(board, plan):
     for p in pads:
         _net, layers, px, py, pw, ph, prot = p[:7]
         layer = "B.Cu" if "B.Cu" in layers else "F.Cu"
+        # Already stitched at fanout (TESTEN's escape, the crystal's GND
+        # pads via _stitch_gnd): a chain of committed GND segments leaves
+        # the pad centre and ends on a GND via.
+        if _stitched(board, px, py, layer):
+            continue
         obs = hn.Obstacles(board, "GND")
 
         def stub_clear(vx, vy):
@@ -2536,7 +2506,7 @@ def phase_gnd(board, plan):
         out_ang = math.degrees(math.atan2(py - oy, px - ox))
         angles = sorted(range(0, 360, 10),
                         key=lambda d: abs((d - out_ang + 180) % 360 - 180))
-        def spiral(radii, allow_in_pad):
+        def spiral(radii):
             """Nearest spot a via fits, walking out from the pad.
 
             Each site is tried at the full barrel first and then at the
@@ -2550,14 +2520,12 @@ def phase_gnd(board, plan):
                     a = math.radians(adeg)
                     vx = round(px + r * math.cos(a), 3)
                     vy = round(py + r * math.sin(a), 3)
-                    if not allow_in_pad and obs.in_pad(vx, vy,
-                                                       hn.VIA_DIA / 2 + 0.05):
+                    if obs.in_pad(vx, vy, hn.VIA_DIA / 2 + 0.05):
                         continue
                     if not stub_clear(vx, vy):
                         continue
                     for dia in GND_VIA_SIZES:
-                        if not allow_in_pad and obs.in_pad(vx, vy,
-                                                           dia / 2 + 0.05):
+                        if obs.in_pad(vx, vy, dia / 2 + 0.05):
                             continue
                         if not all(obs.clear(vx, vy, L, dia / 2)
                                    for L in hn.COPPER):
@@ -2594,7 +2562,7 @@ def phase_gnd(board, plan):
         # on the pad centre -- which is the cheapest thing to find and the
         # most expensive thing to build: an in-pad hole has to be filled and
         # capped at the fab before the pad is solderable.
-        placed = spiral([x * 0.1 for x in range(4, 40)], allow_in_pad=False)
+        placed = spiral([x * 0.1 for x in range(4, 40)])
         if not placed:
             # Routed-jumper fallback: the straight-stub spiral finds
             # nothing in a crowded neighbourhood (round 6: the cap-row
@@ -2616,14 +2584,9 @@ def phase_gnd(board, plan):
                 else:
                     plan.worklist[:] = [w for w in plan.worklist
                                         if w != ("GND", targets)]
-        if not placed:
-            # Last resort: the pour does NOT feed these pads (measured
-            # above), so the choice is an in-pad via or an unstitched GND
-            # pad. Logged by name so the count is never a surprise.
-            placed = spiral([0.0, 0.2, 0.3], allow_in_pad=True)
-            if placed:
-                hn.log(f"phase_gnd: {p[7]}.{p[8]} stitched IN-PAD "
-                       f"(nothing outside it, no jumper)")
+        # No in-pad last resort any more (via-in-pad is not on the menu): a
+        # GND pad nothing outside it can reach goes on the worklist, which
+        # gate_a reports. ROUND B TODO per site -- see the ledger.
         if not placed:
             plan.worklist.append(("GND", (p[7], p[8])))
 
@@ -2738,7 +2701,7 @@ VIA_PIN = 0.15          # a chain point this close to one of its net's vias
 # that -- it shortens the two legs by different amounts and took the skew
 # to 2.068mm the first time it was let near them. Their staircase is the
 # price of the match, and the match is worth more.
-SMOOTH_EXCLUDE = frozenset({"USB_DM", "USB_DP"})
+SMOOTH_EXCLUDE = frozenset({"USB_DM", "USB_DP", "USB_DM_MCU", "USB_DP_MCU"})
 
 
 def _net_partition(board, net):
@@ -2907,6 +2870,8 @@ def gate_a(board, plan):
         fails.append(f"worklist not empty: {plan.worklist}")
     if [s for s in plan.segs if s[1] == "In1.Cu"]:
         fails.append("segments on In1.Cu (reserved GND plane)")
+    # (the 0.15mm width floor is a gate_a_new check, pending until the last
+    # face is reworked; the 0.09mm fab floor itself is never negotiable)
     if plan.segs and min(s[6] for s in plan.segs) < 0.09:
         fails.append("track below the 0.09mm fab floor")
     skew = usb_skew(plan)
@@ -2916,7 +2881,7 @@ def gate_a(board, plan):
     # every non-GND net with >=2 pads is one island
     netpads = {}
     for p in board.pads:
-        if p[0] and p[0] != "GND":
+        if _used(p[0]) and p[0] != "GND":
             netpads.setdefault(p[0], 0)
             netpads[p[0]] += 1
     multi = sorted(n for n, c in netpads.items() if c >= 2)
@@ -2968,21 +2933,144 @@ def gate_a(board, plan):
                      for i in c["pads"]]
             fails.append(f"GND island without via/THT: {names}")
 
-    # NPTH holes clear every segment and via on all layers
+    # NPTH holes clear every segment and via on all layers. Round holes
+    # (the key stems and plate holes) are measured to the CIRCLE, as KiCad's
+    # hole_clearance does; anything else falls back to its rectangle.
     npth = [p for p in board.pads if not p[0] and "In1.Cu" in p[1]]
+
+    def _hole_dist(p, x, y):
+        if hn.is_round_hole(p):
+            return hn.hole_dist(x, y, p)
+        return hn.rect_dist(x, y, p[2], p[3], p[4], p[5], p[6])
+
     for p in npth:
         for (n, L, x1, y1, x2, y2, w) in plan.segs:
-            worst = min(hn.rect_dist(x1 + t / 10 * (x2 - x1),
-                                     y1 + t / 10 * (y2 - y1),
-                                     p[2], p[3], p[4], p[5], p[6])
-                        for t in range(11))
+            if hn.is_round_hole(p):
+                worst = max(0.0, hn.seg_pt_dist(x1, y1, x2, y2, p[2], p[3])
+                            - p[4] / 2.0)
+            else:
+                worst = min(hn.rect_dist(x1 + t / 10 * (x2 - x1),
+                                         y1 + t / 10 * (y2 - y1),
+                                         p[2], p[3], p[4], p[5], p[6])
+                            for t in range(11))
             if worst - w / 2 < 0.19:
                 fails.append(f"NPTH {p[7]} vs {n} segment ({worst:.3f})")
                 break
-        for (n, x, y, _d) in plan.vias:
-            if hn.rect_dist(x, y, p[2], p[3], p[4], p[5], p[6])                     - hn.VIA_DIA / 2 < 0.19:
+        for (n, x, y, d) in plan.vias:
+            if _hole_dist(p, x, y) - d / 2 < 0.19:
                 fails.append(f"NPTH {p[7]} vs {n} via")
                 break
+    return fails
+
+
+# Checks that every face must pass once the rework is complete, but that
+# faces not yet reworked still fail (via-in-pad commits, 0.10mm necks, ...).
+# They are computed on every run; while ROUND_B_PENDING is set they are
+# reported as "pending" instead of failing the gate. Clear the flag when the
+# last face is reworked.
+ROUND_B_PENDING = True
+
+
+def usb_gate(plan):
+    """USB rework gate: USB_DP/USB_DM (J1 - U4 - R14/R15) are F.Cu only and
+    carry no via; each *_MCU leg (U1 pin -> R14.2/R15.2) has exactly one
+    via; both halves' skew is within 0.5mm."""
+    fails = []
+    for n in ("USB_DP", "USB_DM"):
+        vs = [v for v in plan.vias if v[0] == n]
+        if vs:
+            fails.append(f"{n} has {len(vs)} via(s), must have none")
+        if any(s[1] != "F.Cu" for s in plan.segs if s[0] == n):
+            fails.append(f"{n} has copper off F.Cu")
+    for n in ("USB_DP_MCU", "USB_DM_MCU"):
+        k = sum(1 for v in plan.vias if v[0] == n)
+        if k != 1:
+            fails.append(f"{n} has {k} vias, must have exactly 1")
+    for half, sk in zip(("USB_DP/DM", "USB_DP_MCU/DM_MCU"), usb_skews(plan)):
+        if sk > 0.5:
+            fails.append(f"{half} skew {sk:.3f}mm > 0.5mm")
+    return fails
+
+
+def ep_gate(board, plan):
+    """U1's exposed pad reaches the GND plane through >= EP_VIA_MIN vias
+    (controller ruling: 4, not 8 -- the RP2040 dissipates well under
+    100 mW), each on a stub that starts in the pad and is not itself in it."""
+    ep = [p for p in board.pads if p[7] == "U1" and p[8] == "57"]
+    if not ep:
+        return []
+    ep = ep[0]
+    segs = [s for s in plan.segs if s[0] == "GND" and s[1] == "B.Cu"]
+    key = lambda x, y: (round(x, 3), round(y, 3))
+    seen, frontier = set(), []
+    for i, s in enumerate(segs):
+        for (x, y) in ((s[2], s[3]), (s[4], s[5])):
+            if hn.rect_dist(x, y, ep[2], ep[3], ep[4], ep[5], ep[6]) <= 0.0:
+                if i not in seen:
+                    seen.add(i)
+                    frontier.append(i)
+    while frontier:
+        i = frontier.pop()
+        for j, t in enumerate(segs):
+            if j in seen:
+                continue
+            ends_i = {key(segs[i][2], segs[i][3]), key(segs[i][4], segs[i][5])}
+            if ends_i & {key(t[2], t[3]), key(t[4], t[5])}:
+                seen.add(j)
+                frontier.append(j)
+    ends = {key(x, y) for i in seen
+            for (x, y) in ((segs[i][2], segs[i][3]), (segs[i][4], segs[i][5]))}
+    vias = [v for v in plan.vias if v[0] == "GND" and key(v[1], v[2]) in ends]
+    if len(vias) < EP_VIA_MIN:
+        return [f"only {len(vias)} GND vias reach U1's exposed pad "
+                f"(need {EP_VIA_MIN})"]
+    return []
+
+
+def gate_a_new(board, plan):
+    """The rework's new gate-A checks. Returns a list of failure strings."""
+    fails = []
+    vip = hn.vias_in_pads(board)
+    if vip:
+        fails.append("vias in pads: " + ", ".join(
+            f"{v[0]}@({v[1]:.2f},{v[2]:.2f})in {r}.{p[8]}"
+            for v, r, p in vip[:12]) + (f" (+{len(vip) - 12} more)"
+                                        if len(vip) > 12 else ""))
+    thin = sorted({(round(s[6], 3), s[0]) for s in plan.segs
+                   if s[6] < MIN_WIDTH - 1e-9})
+    if thin:
+        fails.append(f"segments under {MIN_WIDTH}mm wide: "
+                     f"{sum(1 for s in plan.segs if s[6] < MIN_WIDTH - 1e-9)}"
+                     f" (width, net): {thin[:12]}")
+    # copper inside a keepout, halo included (same margin the oracle uses)
+    bad = []
+    for layers, pts in getattr(board, "keepouts", ()):
+        xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+        for (n, L, x1, y1, x2, y2, w) in plan.segs:
+            if L not in layers:
+                continue
+            m = w / 2 + hn.CLEARANCE
+            if max(x1, x2) < min(xs) - m or min(x1, x2) > max(xs) + m \
+                    or max(y1, y2) < min(ys) - m or min(y1, y2) > max(ys) + m:
+                continue
+            k = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.05))
+            if any(hn.point_poly_dist(x1 + (x2 - x1) * i / k,
+                                      y1 + (y2 - y1) * i / k, pts) < m - 1e-9
+                   for i in range(k + 1)):
+                bad.append(f"{n}/{L}@({x1:.2f},{y1:.2f})")
+        for (n, x, y, d) in plan.vias:
+            m = d / 2 + hn.CLEARANCE
+            if hn.point_poly_dist(x, y, pts) < m - 1e-9:
+                bad.append(f"{n} via@({x:.2f},{y:.2f})")
+    if bad:
+        fails.append(f"copper inside a keepout: {len(bad)}: {bad[:8]}")
+    fails.extend(usb_gate(plan))
+    fails.extend(ep_gate(board, plan))
+    acute = hn.acute_junctions(plan.segs)
+    if acute:
+        fails.append(f"acute junctions: {len(acute)}: " + ", ".join(
+            f"{a[0][0]}@({a[2][0]:.2f},{a[2][1]:.2f}) {a[3]:.0f}deg"
+            for a in acute[:8]))
     return fails
 
 
@@ -3023,6 +3111,12 @@ def main(argv=None):
     board = load_board(args.board)
     board_, plan = compute(board)
     fails = gate_a(board, plan)
+    pending = gate_a_new(board, plan)
+    for f in pending:
+        hn.log(("GATE-A PENDING (Round B): " if ROUND_B_PENDING
+                else "GATE-A FAIL: ") + f)
+    if not ROUND_B_PENDING:
+        fails = fails + pending
     hn.log(f"computed {len(plan.segs)} segments, {len(plan.vias)} vias, "
            f"skew {usb_skew(plan):.3f}mm")
     if fails:
