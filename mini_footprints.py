@@ -19,7 +19,7 @@ import mini_parts
 # end up calling itself while lib_overrides() has the swap active.
 _ORIG = {name: getattr(gm, name) for name in (
     "fp_gateron", "fp_crystal_smd", "fp_hole", "fp_rm2", "fp_btn6mm",
-    "fp_jst_sh")}
+    "fp_jst_sh", "fp_0603")}
 
 
 # ------------------------------------------------------------ text helpers
@@ -223,6 +223,30 @@ def fp_jst_sh_mini(ref, x, y, rot, path_uuid, n1, n2):
     return _set_value(s, mini_parts.PARTS["J2"].value)
 
 
+# ------------------------------------------------------------------ 0603
+# gm's 0603 silk bars run +-1.48 mm, so two 0603s on the 3.1 mm pitch of the
+# mini's back-side passive rows leave a 0.14 mm gap between bars: a
+# silk_overlap warning for every neighbouring pair. Trim them to +-1.3 mm
+# (still outside the pads, which end at +-1.225). The LED polarity bar at
+# x -1.6 is a different line and stays.
+SILK_0603_HALF = 1.3
+
+
+def fp_0603_mini(*a, **k):
+    s = _ORIG["fp_0603"](*a, **k)
+    n = 0
+    out = []
+    for line in s.split("\n"):
+        if line.lstrip().startswith("(fp_line") and "SilkS" in line \
+                and "(start -1.48 " in line and "(end 1.48 " in line:
+            line = line.replace("(start -1.48 ", f"(start -{SILK_0603_HALF:g} ")
+            line = line.replace("(end 1.48 ", f"(end {SILK_0603_HALF:g} ")
+            n += 1
+        out.append(line)
+    assert n == 2, f"expected 2 silk bars, trimmed {n}"
+    return "\n".join(out)
+
+
 # ---------------------------------------------------------- library override
 def _crystal_lib(*a, **k):
     """Library entry: no nets, so n_gnd is None."""
@@ -246,6 +270,7 @@ def lib_overrides(symbols_fn=None):
         "fp_rm2": fp_rm2_mini,
         "fp_btn6mm": fp_btn6mm_mini,
         "fp_jst_sh": fp_jst_sh_mini,
+        "fp_0603": fp_0603_mini,
     }
     if symbols_fn is not None:
         swaps["build_lib_symbols"] = symbols_fn

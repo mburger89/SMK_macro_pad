@@ -207,6 +207,15 @@ def test_gateron_courtyard():
         raise AssertionError("expected AssertionError")
 
 
+def test_0603_silk_trimmed_and_full_size_untouched():
+    mini = mf.fp_0603_mini("R1", "1k", 0, 0, 0, None, "+3V3", "GND", led=True, side="B")
+    full = gm.fp_0603("R1", "1k", 0, 0, 0, None, "+3V3", "GND", led=True, side="B")
+    assert "(start -1.3 -0.75) (end 1.3 -0.75)" in mini
+    assert "(start -1.3 0.75) (end 1.3 0.75)" in mini
+    assert "1.48" in full and "1.48" not in mini
+    assert "(start -1.6 -0.75)" in mini or "(start 1.6 -0.75)" in mini  # LED bar stays
+
+
 def test_hole_attrs():
     fp = mf.fp_hole_mini("H1", 5, 5)
     assert "(attr board_only exclude_from_pos_files exclude_from_bom)" in fp
@@ -314,6 +323,7 @@ TESTS = [
     test_rm2_matches_official,
     test_rm2_nets_by_pin_number,
     test_gateron_courtyard,
+    test_0603_silk_trimmed_and_full_size_untouched,
     test_hole_attrs,
     test_fields_and_value,
     test_dnp_strips_paste,

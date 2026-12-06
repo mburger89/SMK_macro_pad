@@ -17,8 +17,8 @@
     (pad "1" smd roundrect (at -0.775 0) (size 0.9 1) (layers "F.Cu" "F.Paste" "F.Mask")  (roundrect_rratio 0.25) (uuid "8d13472c-5cfa-53fc-bad1-d55f79266bef"))
     (pad "2" smd roundrect (at 0.775 0) (size 0.9 1) (layers "F.Cu" "F.Paste" "F.Mask")  (roundrect_rratio 0.25) (uuid "b7064c96-8d72-5608-9c79-f61888615701"))
     (fp_rect (start -0.8 -0.4) (end 0.8 0.4) (stroke (width 0.1) (type solid)) (fill none) (layer "F.Fab") (uuid "45935255-8daa-54bc-b205-fecaa5030889"))
-    (fp_line (start -1.48 -0.75) (end 1.48 -0.75) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "8bdceff8-7b4f-5651-8ecb-60e9223e2ad4"))
-    (fp_line (start -1.48 0.75) (end 1.48 0.75) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "05dc8c94-b490-5479-ac43-bfc543c5230d"))
+    (fp_line (start -1.3 -0.75) (end 1.3 -0.75) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "8bdceff8-7b4f-5651-8ecb-60e9223e2ad4"))
+    (fp_line (start -1.3 0.75) (end 1.3 0.75) (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "05dc8c94-b490-5479-ac43-bfc543c5230d"))
     (fp_rect (start -1.5 -0.9) (end 1.5 0.9) (stroke (width 0.05) (type solid)) (fill none) (layer "F.CrtYd") (uuid "0aa66bfc-b304-5401-92d0-472132fea6df"))
     (model "/Applications/KiCad/KiCad.app/Contents/SharedSupport/3dmodels/Resistor_SMD.3dshapes/R_0603_1608Metric.step"
       (offset (xyz 0 0 0))

@@ -1092,7 +1092,7 @@ def _build_pcb():
             ("R11", "RM2_DATA", "RM2_NIRQ", 55.50, 8.50, False),
             ("R14", "USB_DP", "USB_DP_MCU", 36.00, 8.50, False),
             ("R15", "USB_DM", "USB_DM_MCU", 39.40, 8.50, False)]:
-        add(ref, gm.fp_0603(ref, mp.PARTS[ref].value, px, py, 0,
+        add(ref, mf.fp_0603_mini(ref, mp.PARTS[ref].value, px, py, 0,
                             gm.U("sym", ref), n1, n2, led=led))
         place(ref, "F", px, py, 1.5, 0.9)
 
@@ -1108,7 +1108,7 @@ def _build_pcb():
     add("J3", gm.fp_swd_header("J3", 30.50, 12.20, 0, gm.U("sym", "J3"),
                                "SWCLK", "GND", "SWDIO", side="B"))
     place("J3", "B", 30.50, 12.20, 2.2, 4.6)
-    add("R9", gm.fp_0603("R9", "330", 36.00, 13.85, 0, gm.U("sym", "R9"),
+    add("R9", mf.fp_0603_mini("R9", "330", 36.00, 13.85, 0, gm.U("sym", "R9"),
                          "BOOTSEL", "QSPI_SS", side="B"))
     place("R9", "B", 36.00, 13.85, 1.5, 0.9)
 
@@ -1139,7 +1139,7 @@ def _build_pcb():
     #             pad lies directly beneath it, via-adjacent at (73.2,13.7).
     # Both stay >= 6.2mm south of the keepout slab.
     for ref, cx, cy in (("C23", 72.00, 13.20), ("C24", 74.55, 12.90)):
-        add(ref, gm.fp_0603(ref, mp.PARTS[ref].value, cx, cy, 270,
+        add(ref, mf.fp_0603_mini(ref, mp.PARTS[ref].value, cx, cy, 270,
                             gm.U("sym", ref), "+3V3", "GND", side="B"))
         place(ref, "B", cx, cy, 1.5, 0.9, rot=270)
 
@@ -1154,7 +1154,7 @@ def _build_pcb():
     b3a, _b3b = band_rows("B3")
 
     def put_0603(ref, n1, n2, px, py, rot=0, led=False):
-        add(ref, gm.fp_0603(ref, mp.PARTS[ref].value, px, py, rot,
+        add(ref, mf.fp_0603_mini(ref, mp.PARTS[ref].value, px, py, rot,
                             gm.U("sym", ref), n1, n2, led=led, side="B"))
         place(ref, "B", px, py, 1.5, 0.9, rot=rot, band=True)
 
@@ -1345,9 +1345,11 @@ def _build_pcb():
     # the board. Back silk has to be mirrored or it reads backwards, and it
     # needs `right` justification: on mirrored text `left` runs the string in
     # -X, which walked it straight off the west edge of the board.
+    # Starts east of J2 (its MP pads and silk reach x 14.3) at size 1.2 so the
+    # string ends inside the east edge: at x 2.5 / size 1.5 it ran over J2.
     title = (f'  (gr_text "SMK MACRO PAD 4x4 MINI -- RP2040 + RM2  rev A" '
-             f'(at 2.5 77.6) (layer "B.SilkS") (uuid "{gm.NU("gt")}")\n'
-             f'    (effects (font (size 1.5 1.5) (thickness 0.25)) '
+             f'(at 16.0 77.6) (layer "B.SilkS") (uuid "{gm.NU("gt")}")\n'
+             f'    (effects (font (size 1.2 1.2) (thickness 0.2)) '
              f'(justify right mirror)))')
     # The RM2 antenna keepout: a rule area on all four copper layers over the
     # on-board slab of the datasheet keepout (see rm2_keepout()).
