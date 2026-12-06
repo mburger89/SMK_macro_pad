@@ -120,3 +120,37 @@ The original ledger lived in a temp scratchpad, which macOS cleanup wiped around
 
 ## Round B session 1 (2026-11-28/29): interrupted
 The session hit the usage limit mid-way. Its edits to `route_macropad_mini.py` are in the WIP commit after `f17ac82` (the file was last written 2026-11-29 00:07), but no report or ledger entry survives. The next session must first measure what state it left: run the soft compute and diff against the Round A behaviour.
+
+## Round B session 1 state (written by the resumed session; what the interrupted edits did)
+All in `route_macropad_mini.py` (+ new tests appended to `test_macropad_mini.py`). Last full soft run (before the edits to QSPI ordering): soft asserts 0, worklist 22, gate_a_new only "acute junctions: 54"; USB skews 0.075 / 0.24; widths all >= 0.15; no vias in pads; no keepout copper.
+* **East face (pins 1..11) re-derived.** Capacity measured: C14/C10/C15 wall leaves two 1.05 mm gaps (2 lanes or 1 via each), a 2-lane corridor each side, and an in-package via column at x=68.0 (one via per 0.8 mm = every second pin). Plan: pins 2,4,6,8,10 dive inside the package at (68.0, pin y); pin 1 north; pins 3,5 north-corridor lanes with vias in the band north of C14; pins 7,9 down the corridor into the C10/C15 gap lanes (y 37.97/38.45), east to the x=73.2 channel, north (7) / south (9) to vias; pin 11 south lane to via (69.735, 40.6). A +3V3 tie via (70.8, 36.16) with stubs into C14.1 and C10.1, and a GND tie via (72.375, 36.16) for C14.2/C10.2. All pass `_assert_escapes`. The old COL0..3 / ROW3 strip reservations are deleted (matrix routes dynamically: Round C).
+* **North face:** 48/49 and QSPI 52/53 lanes now W_STUB 0.15 (they fit at the existing 0.35 pitch). USB_*_MCU stubs are SOUTH_ESCAPE pins 46/47 with one dive via each (46 at (65.9,31.0), 47 at (64.9,32.65)); dm_jump/dp_jump removed.
+* **DVDD:** fanout-committed single tree: pin 50 via - pin 45 via (In2 link re-derived around the USB vias), In2 lane x=61.3 / y=37.6 with cap vias (57.275,37.4)/(54.175,37.4) and stubs into C11.1/C13.1, pin 23 via north on In2 at x=64.2. VREG_VIN link deleted (it is +3V3). phase_power joins only C12.1 to the tree.
+* **+3V3:** FB1.1 bridged pad-to-pad to C17.1; ring gains pin 44's via, the east tie via, C15.1, C18.1; cap_row reduced to west caps.
+* **EP vias:** `_ep_ground` rewritten as a B.Cu flood-fill search (reach 4.6 mm), 4 vias (NE corner, SE, west 63.5/38.4, one far SE), CS_VIA_WINDOW kept clear for RM2_CS. Gate `ep_gate` requires >= 4 (controller ruling: 4 not 8).
+* **USB:** J1-U4-R14/15 (F.Cu, no vias) via `usb_tie` then `usb_pair` with sweep-tuned waypoints (DP stop (34.0,11.0)); MCU legs F.Cu with stops (DM final stop (41.8,12.3) pads skew). `usb_skews()` (per half), `usb_gate()`, SMOOTH_EXCLUDE extended to *_MCU. CC1 lane now 0.15 at y=9.65. VBUS entries: J1 east cluster via (18.6,6.9), U4.5 channel via (27.0,4.0).
+* **QSPI north hauls:** the old east-In2 waypoints ((70.9,36.5) etc.) and ADC east window removed; SD1/SD2/SD3 legs are now dynamic `qspi_leg`s. OPEN: SD3->U5.7 is sealed by SCLK/SD0's copper (route SD3 first), SD1/SD2 stub tips (67.7,32.8)/(67.3,32.4) are sealed in the north pocket (15 / 48 reachable cells).
+* Remaining worklist at the interruption: QSPI_SD1/2/3 U5 legs, VBUS (27,2.7) x2 (should now use the fanout vias), VSYS/BAT+ (Round C), +3V3 pin-10 tip, COL0/ROW0/ROW2 matrix.
+
+## Round B session 2 (2026-12-05): result
+Scratch run (fresh copy of the unrouted board, soft asserts): `escape_fanout` and `phase_critical` pass with **0 soft asserts**, whole pipeline **0 soft asserts**. U1 area picture: `docs/superpowers/rework/roundB_u1.png` (B.Cu + In2).
+### Changes this session (on top of session 1)
+* QSPI north pocket: SD1/SD2 (pins 55/54) get static dive vias at fanout (67.3,31.8)/(67.0,32.7) (their radial tips were sealed: 15/48 reachable cells); the old pin-51 tip was boxed by V50 and the first V54 site, moved. Legs routed as `qspi_leg` in the order SD3, SS, SD2, SD1, then SCLK, SD0 (SD3 must precede SCLK/SD0 closing U5.7; SS/SD2/SD1 must precede them too, or U5.1/U5.3 are sealed in the pocket of the inner channel).
+* U5.8 (+3V3): static stub + via (49.925, 33.6) at fanout (SD0/SD3's U5 approaches sealed it, 13 reachable cells).
+* Pin 42: POCKET_VIA_PINS (42, steer (60.6,33.2)); any F.Cu link from it seals SD0's U5.5, so it stays a dynamic ring stop (it connects).
+* +3V3 NW pocket: F.Cu link pin 44 via - pin 48/49 via, and pin 10's in-package via -> C14/C10 tie via, both committed at fanout; ring rescue loop now covers every ring stop.
+* VBUS: J1 east cluster via (18.6,6.9) and U4.5 channel via (27.0,4.0) at fanout; first VBUS leg runs 0.4 wide (a 1.0 track from that via sat 0.11 off J1's NPTH hole -> gate_a "NPTH J1 vs VBUS" failure). Fixed.
+* Test file: east / widths / DVDD island / VREG lane / usb gate / USB legs / smooth-exclude / EP gate tests added; `test_fanout_...` width assertion tightened (no 0.10/0.09 necks left).
+### Metrics (run r7; determinism: second identical run compared with cmp, see below)
+* Round A unchanged: XIN 11.02 mm, XOUT 11.62 mm, XOUT_XTAL 12.01 mm, 0 vias, B.Cu only.
+* USB: DM_MCU 41.915, DP_MCU 42.156 (skew 0.24); DM 32.955, DP 32.529 (skew 0.426). USB_DP/DM no vias, F.Cu only; each *_MCU exactly one via; usb_gate and ep_gate (4 EP vias) pass. NOTE the J1-U4-R skew is already 0.426 at the end of USB routing in phase_critical (the fanout VBUS/QSPI vias changed A*'s DM path by 0.35 mm vs the 0.075 tuned before); smoothing/prune do not change it. Inside the 0.5 gate; retune `USB_DP_STOPS` if Round C moves anything near J1/U4.
+* DVDD: 1 island (U1.23/45/50, C11, C12, C13). +3V3: 3 islands: main (22 pads, including U1.1/10/42/44/48/49, U5.8, C10, C14, C15, C18, FB1.1), {U6.14, U6.16, C23.1} and {C24.1}. ADC_AVDD 1 island.
+* Segments under 0.15: 0. Vias in pads: 0. Keepout copper: 0. gate_a_new: only acute junctions (22).
+* Tests: `test_macropad_mini.py` 83/85; the 2 failures are `phase: power and matrix close` and `gate A: green + deterministic`, both only on the Round C worklist below. `test_mini_engine.py` 18/18. Pipeline output byte-identical across two runs (cmp of the JSON dump).
+* Worklist 14 (all Round C): VSYS x2 pads, BAT+ x2, ROW0, ROW2, GND C11.2/C15.2/C16.2/C18.2.
+### Round C list (per phase, per site)
+* phase_power: VSYS (63.2,53.085), (67.95,55.485); BAT+ (62.25,55.285), (61.175,58.285); Q1 role swap, R13, C23/C24 (+3V3 islands {U6.14,U6.16,C23.1} and {C24.1}); VBUS split (J1 west cluster / U4.5 / C1 chain: see gate "split nets").
+* phase_matrix: ROW0 (59.2/40.15/21.1/2.05, 24.365) and ROW2 (.. 62.465): the key-row bridges from the new east dives; COL0..COL3 now route (reservations gone).
+* phase_gnd: no via site for C11.2, C15.2, C16.2, C18.2.
+* gate_a_new: 22 acute junctions (+3V3 at (60.6,33.3), (49.4,32.6), (62.0,33.5), (49.9,33.6), (65.5,40.2), (65.9,40.0); GND at (72.38,36.16) [the C14.2/C10.2 tie via stubs overlap], ...), then flip `ROUND_B_PENDING`.
+* decap_report, EN_LDO/etc. untouched; DRC with `--emit-file` not yet run.

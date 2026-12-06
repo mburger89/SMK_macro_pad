@@ -20,9 +20,8 @@ import mini_parts                       # noqa: E402
 
 EXPECT = (486269,
           "c3b6c0a73de0d4c6531e2ac2619e9d469ef9a0bfdfe20ec6113861d72180200b")
-OFFICIAL = ("/private/tmp/claude-501/-Users-maxburger-esp-kicad-mcp/"
-            "36533793-c8ae-444f-9bf7-2ef7bbe5799b/scratchpad/rework/dl/rpi/"
-            "kicad/rpi_rmc20452t.kicad_mod")
+OFFICIAL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "docs",
+                        "reference", "rm2", "rpi_rmc20452t.kicad_mod")
 
 PAD_RE = re.compile(r'\(pad "([^"]*)" (\w+) (\w+) \(at ([-\d.]+) ([-\d.]+)'
                     r'(?: ([-\d.]+))?\) \(size ([-\d.]+) ([-\d.]+)\)'
