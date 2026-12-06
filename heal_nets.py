@@ -49,7 +49,31 @@ COPPER = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
 # Track width is deliberately taken from the net's existing copper instead
 # (see width_for) so healed links match what is already there.
 CLEARANCE = 0.2
+# Opt-in: treat netless, all-layer CIRCLE pads (NPTH round holes) as the discs
+# they are instead of their bounding squares. KiCad's hole_clearance measures
+# to the true circle, so the square costs ~0.8mm of real room at each corner
+# (a O5.2 key hole: 1.1mm). Off by default so the healer's behaviour on the
+# full-size board stays exactly as it was.
+ROUND_NPTH = False
+EDGE_CLEAR = 0.3    # copper to board outline (JLCPCB: >= 0.2, 0.3 safe)
 VIA_DIA, VIA_DRILL = 0.6, 0.3
+# Smaller vias for pockets a 0.6mm barrel cannot fit. Every pair here keeps
+# a 0.15mm annular ring, which is JLCPCB's ABSOLUTE minimum for 1oz
+# multilayer (0.20 recommended) -- the same ring the default 0.6/0.3 via
+# already runs at. 0.2mm is their standard minimum via drill; below that
+# (0.15mm) is a costed option, and a 0.25/0.15 via would be a 0.05mm ring,
+# a third of what they will accept. So the barrel shrinks by 0.1mm, not the
+# 0.25mm a naive reading of "min via 0.25mm" suggests.
+VIA_DRILLS = {0.6: 0.3, 0.55: 0.25, 0.5: 0.2}
+
+
+def drill_for(dia):
+    """The drill this via diameter is paired with."""
+    if dia in VIA_DRILLS:
+        return VIA_DRILLS[dia]
+    # anything else: the largest drill that still leaves a 0.15mm ring
+    return round(max([d for d in VIA_DRILLS.values() if (dia - d) / 2 >= 0.15]
+                     or [min(VIA_DRILLS.values())]), 3)
 VIA_COST = 12.0          # in grid steps -- discourages gratuitous layer changes
 DEFAULT_WIDTH = 0.15
 
@@ -69,9 +93,10 @@ class Board:
     def __init__(self, path):
         self.path = path
         self.text = open(path).read()
-        self.pads = []       # (net, layer_set, x, y, w, h, rot)
+        self.pads = []       # (net, layer_set, x, y, w, h, rot, ref, name, shape)
         self.segs = []       # (net, layer, x1, y1, x2, y2, width)
         self.vias = []       # (net, x, y, dia)
+        self.keepouts = []   # (layers_tuple, [(x, y), ...]) -- copper keepout zones
         self._parse()
 
     # -- parsing -----------------------------------------------------------
@@ -87,7 +112,7 @@ class Board:
         # KiCad 10 writes each gr_rect field on its own tab-indented line, so
         # scan blocks rather than trying to match the whole shape with one regex.
         self.bbox = None
-        for gm in re.finditer(r'\n\t\(gr_rect\b', t):
+        for gm in re.finditer(r'\n[ \t]+\(gr_rect\b', t):
             blk = self._block(t, gm.start() + 1)
             if '"Edge.Cuts"' not in blk:
                 continue
@@ -102,7 +127,7 @@ class Board:
             self.bbox = (0, 0, 300, 300)
 
         # Footprint pads. Footprints are top-level "\t(footprint" blocks.
-        for fm in re.finditer(r'\n\t\(footprint ', t):
+        for fm in re.finditer(r'\n[ \t]+\(footprint ', t):
             blk = self._block(t, fm.start() + 1)
             am = re.search(r'\(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)', blk)
             if not am:
@@ -116,7 +141,7 @@ class Board:
                 pat = re.search(r'\(at ([-\d.]+) ([-\d.]+)(?: ([-\d.]+))?\)', pblk)
                 sz = re.search(r'\(size ([\d.]+) ([\d.]+)\)', pblk)
                 ly = re.search(r'\(layers ([^)]*)\)', pblk)
-                nt = re.search(r'\(net "([^"]*)"\)', pblk)
+                nt = re.search(r'\(net\s+(?:\d+\s+)?"([^"]*)"\)', pblk)
                 if not (pat and sz):
                     continue
                 dx, dy = self._rot(float(pat.group(1)), float(pat.group(2)), -frot)
@@ -129,33 +154,70 @@ class Board:
                         if f'"{L}"' in raw:
                             layers.add(L)
                 pnm = re.match(r'\(pad\s+"([^"]*)"', pblk)
+                shm = re.match(r'\(pad\s+"[^"]*"\s+\w+\s+(\w+)', pblk)
+                # A pad's angle in the file is ABSOLUTE (the footprint's
+                # rotation is already folded in); adding frot again
+                # double-counts it and swaps w/h for every pad of a
+                # 90/270-rotated footprint (round 6: all 16 diode pads
+                # were 0.2mm thinner than reality, 10 real DRC hits).
                 self.pads.append((nt.group(1) if nt else "", layers,
                                   fx + dx, fy + dy,
                                   float(sz.group(1)), float(sz.group(2)),
-                                  (frot + float(pat.group(3) or 0.0)),
-                                  fref, pnm.group(1) if pnm else ""))
+                                  float(pat.group(3) or 0.0),
+                                  fref, pnm.group(1) if pnm else "",
+                                  shm.group(1) if shm else "rect"))
+        self._parse_keepouts(t)
         # Tracks and vias (top-level).
-        for sm in re.finditer(r'\n\t\(segment\b', t):
+        for sm in re.finditer(r'\n[ \t]+\(segment\b', t):
             blk = self._block(t, sm.start() + 1)
             st = re.search(r'\(start ([-\d.]+) ([-\d.]+)\)', blk)
             en = re.search(r'\(end ([-\d.]+) ([-\d.]+)\)', blk)
             w = re.search(r'\(width ([\d.]+)\)', blk)
             ly = re.search(r'\(layer "([^"]+)"\)', blk)
-            nt = re.search(r'\(net "([^"]*)"\)', blk)
+            nt = re.search(r'\(net\s+(?:\d+\s+)?"([^"]*)"\)', blk)
             if st and en and ly:
                 self.segs.append((nt.group(1) if nt else "", ly.group(1),
                                   float(st.group(1)), float(st.group(2)),
                                   float(en.group(1)), float(en.group(2)),
                                   float(w.group(1)) if w else DEFAULT_WIDTH))
-        for vm in re.finditer(r'\n\t\(via\b', t):
+        for vm in re.finditer(r'\n[ \t]+\(via\b', t):
             blk = self._block(t, vm.start() + 1)
             at = re.search(r'\(at ([-\d.]+) ([-\d.]+)\)', blk)
             sz = re.search(r'\(size ([\d.]+)\)', blk)
-            nt = re.search(r'\(net "([^"]*)"\)', blk)
+            nt = re.search(r'\(net\s+(?:\d+\s+)?"([^"]*)"\)', blk)
             if at:
                 self.vias.append((nt.group(1) if nt else "",
                                   float(at.group(1)), float(at.group(2)),
                                   float(sz.group(1)) if sz else VIA_DIA))
+
+    def _parse_keepouts(self, t):
+        """Collect `(zone ... (keepout ...) ... (polygon (pts (xy ..)..)))`.
+
+        Block-scanned like the rest of _parse, so it is indifferent to
+        whether the text is one line per zone (the generator's KiCad 8
+        style) or one field per tab-indented line (KiCad 10 saves).
+        `(layers ...)` or `(layer "X")` name the layers; `*.Cu` expands to
+        every COPPER layer and `F&B.Cu` to F.Cu + B.Cu.
+        """
+        for zm in re.finditer(r'\(zone\b', t):
+            blk = self._block(t, zm.start())
+            if not re.search(r'\(keepout\b', blk):
+                continue
+            ly = re.search(r'\(layers?((?:\s+"[^"]*")+)\s*\)', blk)
+            names = re.findall(r'"([^"]*)"', ly.group(1)) if ly else []
+            layers = []
+            for n in names:
+                exp = list(COPPER) if n == "*.Cu" else \
+                    ["F.Cu", "B.Cu"] if n == "F&B.Cu" else [n]
+                for e in exp:
+                    if e not in layers:
+                        layers.append(e)
+            for pm in re.finditer(r'\(polygon\b', blk):
+                pblk = self._block(blk, pm.start())
+                pts = [(float(a), float(b)) for a, b in
+                       re.findall(r'\(xy\s+([-\d.eE+]+)\s+([-\d.eE+]+)\)', pblk)]
+                if len(pts) >= 3 and layers:
+                    self.keepouts.append((tuple(layers), pts))
 
     @staticmethod
     def _block(text, i):
@@ -181,10 +243,12 @@ class Board:
                 f'\t(segment\n\t\t(start {x1:g} {y1:g})\n\t\t(end {x2:g} {y2:g})\n'
                 f'\t\t(width {w:g})\n\t\t(layer "{layer}")\n\t\t(net "{net}")\n'
                 f'\t\t(uuid "{_uuid.uuid4()}")\n\t)\n')
-        for net, x, y in new_vias:
+        for v in new_vias:
+            net, x, y = v[0], v[1], v[2]
+            dia = v[3] if len(v) > 3 else VIA_DIA
             chunks.append(
-                f'\t(via\n\t\t(at {x:g} {y:g})\n\t\t(size {VIA_DIA:g})\n'
-                f'\t\t(drill {VIA_DRILL:g})\n\t\t(layers "F.Cu" "B.Cu")\n'
+                f'\t(via\n\t\t(at {x:g} {y:g})\n\t\t(size {dia:g})\n'
+                f'\t\t(drill {drill_for(dia):g})\n\t\t(layers "F.Cu" "B.Cu")\n'
                 f'\t\t(net "{net}")\n\t\t(uuid "{_uuid.uuid4()}")\n\t)\n')
         if not chunks:
             return False
@@ -220,11 +284,67 @@ def rect_dist(px, py, cx, cy, w, h, rot):
     return math.hypot(ex, ey)
 
 
+def point_in_poly(x, y, pts):
+    """Even-odd ray cast. Points exactly on an edge may go either way; use
+    `point_poly_dist` when the boundary matters."""
+    inside = False
+    n = len(pts)
+    for i in range(n):
+        xa, ya = pts[i]
+        xb, yb = pts[(i + 1) % n]
+        if (ya > y) != (yb > y):
+            if x < xa + (y - ya) * (xb - xa) / (yb - ya):
+                inside = not inside
+    return inside
+
+
+def point_poly_dist(x, y, pts):
+    """Distance from a point to a polygon: 0 inside, else to the nearest edge."""
+    if point_in_poly(x, y, pts):
+        return 0.0
+    n = len(pts)
+    return min(seg_pt_dist(pts[i][0], pts[i][1],
+                           pts[(i + 1) % n][0], pts[(i + 1) % n][1], x, y)
+               for i in range(n))
+
+
+def is_round_hole(p):
+    """A netless circle pad on every copper layer: a round NPTH."""
+    return (ROUND_NPTH and not p[0] and len(p[1]) >= len(COPPER)
+            and len(p) > 9 and p[9] == "circle")
+
+
+def hole_dist(px, py, p):
+    """Distance from a point to the edge of a round hole pad (0 inside)."""
+    return max(0.0, math.hypot(px - p[2], py - p[3]) - p[4] / 2.0)
+
+
 def pad_hit(pad, x, y, layer, slack=0.0):
     net, layers, px, py, w, h, rot = pad[:7]
     if layer not in layers:
         return False
     return rect_dist(x, y, px, py, w, h, rot) <= slack
+
+
+def poured_nets(board):
+    r"""Nets that own a copper zone.
+
+    Two formats to satisfy: this repo's generator writes
+    `(zone (net 1) (net_name "GND") ...)`, KiCad's own save writes
+    `(zone\n\t(net "GND") ...)`. And `\(zone` without a word boundary also
+    matches the `(zone_connect N)` inside every footprint, which is how the
+    old pattern found "GND" -- by picking up whatever `(net "...")` came
+    within 400 characters of a footprint's pad. It happened to be right on
+    this board and is right nowhere by construction.
+    """
+    out = set()
+    for m in re.finditer(r'\(zone\b', board.text):
+        blk = board.text[m.start():m.start() + 600]
+        nm = re.search(r'\(net_name "([^"]+)"\)', blk) or \
+            re.search(r'\(net "([^"]+)"\)', blk)
+        if nm:
+            out.add(nm.group(1))
+    return out
 
 
 def components(board, net):
@@ -302,17 +422,45 @@ class Obstacles:
         self.segs = [s for s in board.segs if s[0] != net]
         self.vias = [v for v in board.vias if v[0] != net]
         self.pads = [p for p in board.pads if p[0] != net]
+        # Foreign copper is what `clear` judges, but some callers need to
+        # know about pads on the via's OWN net too -- same-net copper is
+        # exempt from the oracle by design, so a via placed by this net
+        # would never see them. Indexed separately so `clear` keeps its
+        # meaning.
+        self.padgrid = defaultdict(list)
+        # Keepout polygons per copper layer: (xmin, ymin, xmax, ymax, pts).
+        self.keepouts = defaultdict(list)
+        for layers, pts in getattr(board, "keepouts", ()):
+            xs, ys = [q[0] for q in pts], [q[1] for q in pts]
+            for L in layers:
+                self.keepouts[L].append((min(xs), min(ys), max(xs), max(ys), pts))
         # Spatial bucketing keeps the per-point query cheap.
         self.cell = 2.0
         self.grid = defaultdict(list)
+        # Insertion must cover every cell the obstacle can influence: its
+        # own half-extent, plus CLEARANCE, plus the largest query halo the
+        # router ever uses (a 1.0mm power track's half-width). A query
+        # then only needs its own cell. The previous radii under-covered
+        # by up to a full cell -- vias were inserted into ONE cell -- and
+        # queries near a cell boundary missed obstacles just across it
+        # (measured on the mini board: 144 hairline clearance violations
+        # and 15 track-via shorts, every one a neighbouring-cell miss).
+        reach = CLEARANCE + 0.5 + 0.05
         for s in self.segs:
-            for c in self._cells_seg(s[2], s[3], s[4], s[5]):
+            for c in self._cells_seg(s[2], s[3], s[4], s[5],
+                                     s[6] / 2 + reach):
                 self.grid[c].append(("s", s))
         for v in self.vias:
-            self.grid[self._cell(v[1], v[2])].append(("v", v))
+            for c in self._cells_box(v[1], v[2], v[3] / 2 + reach):
+                self.grid[c].append(("v", v))
         for p in self.pads:
-            for c in self._cells_box(p[2], p[3], math.hypot(p[4], p[5]) / 2 + 1.0):
+            for c in self._cells_box(p[2], p[3],
+                                     math.hypot(p[4], p[5]) / 2 + reach):
                 self.grid[c].append(("p", p))
+        for p in board.pads:
+            for c in self._cells_box(p[2], p[3],
+                                     math.hypot(p[4], p[5]) / 2 + reach):
+                self.padgrid[c].append(p)
 
     def _cell(self, x, y):
         return (int(x // self.cell), int(y // self.cell))
@@ -324,16 +472,39 @@ class Obstacles:
                 out.add((gx, gy))
         return out
 
-    def _cells_seg(self, x1, y1, x2, y2):
+    def _cells_seg(self, x1, y1, x2, y2, r):
         out = set()
         n = max(1, int(math.hypot(x2 - x1, y2 - y1) / self.cell) + 1)
         for i in range(n + 1):
             t = i / n
-            out |= self._cells_box(x1 + t * (x2 - x1), y1 + t * (y2 - y1), 1.0)
+            out |= self._cells_box(x1 + t * (x2 - x1), y1 + t * (y2 - y1), r)
         return out
 
+    def in_pad(self, x, y, halo, layer=None):
+        """Does a disc of radius `halo` touch ANY pad, this net's included?
+
+        `layer` restricts the test to pads present on that layer; a via
+        drills every layer, so it asks about all of them and leaves it None.
+        """
+        for p in self.padgrid.get(self._cell(x, y), ()):
+            if layer is not None and layer not in p[1]:
+                continue
+            if rect_dist(x, y, p[2], p[3], p[4], p[5], p[6]) < halo:
+                return True
+        return False
+
     def clear(self, x, y, layer, halo):
-        """True if a disc of radius `halo` at (x,y,layer) touches no foreign copper."""
+        """True if a disc of radius `halo` at (x,y,layer) touches no foreign copper.
+
+        A copper keepout polygon on `layer` blocks the point when it is
+        inside it or within halo + CLEARANCE of it (same margin as copper).
+        """
+        if self.keepouts:
+            m = halo + CLEARANCE
+            for x0, y0, x1, y1, pts in self.keepouts.get(layer, ()):
+                if x0 - m <= x <= x1 + m and y0 - m <= y <= y1 + m \
+                        and point_poly_dist(x, y, pts) < m:
+                    return False
         for kind, it in self.grid.get(self._cell(x, y), ()):
             if kind == "s":
                 _, sl, x1, y1, x2, y2, w = it
@@ -349,29 +520,80 @@ class Obstacles:
                 _, layers, px, py, w, h, rot = it[:7]
                 if layer not in layers:
                     continue
+                if is_round_hole(it):
+                    if hole_dist(x, y, it) < halo + CLEARANCE:
+                        return False
+                    continue
                 if rect_dist(x, y, px, py, w, h, rot) < halo + CLEARANCE:
                     return False
         return True
 
 
 # ------------------------------------------------------------------ A* -----
-def route(board, obs, net, src, dst, width, bbox, max_nodes=400000):
-    """A* from any point in `src` to any point in `dst`. Returns (segs, vias)."""
+def route(board, obs, net, src, dst, width, bbox, max_nodes=400000,
+          allowed_layers=None, via_dia=None, no_via_in_pad=False):
+    """A* from any point in `src` to any point in `dst`. Returns (segs, vias).
+
+    `allowed_layers` restricts which copper layers the path may STEP on and
+    a via may LAND on; via clearance still checks every physical layer,
+    because the barrel drills through all of them. None = all of COPPER.
+
+    The path comes back on the grid, staircase and all. Straightening is a
+    separate, later step (`straighten`) -- doing it here would let an early
+    net cut a corner through a channel a later net still needs.
+    """
+    own_vias = [(v[1], v[2]) for v in board.vias if v[0] == net]
+    vdia = VIA_DIA if via_dia is None else via_dia
+    allowed = set(range(len(COPPER))) if allowed_layers is None \
+        else {COPPER.index(L) for L in allowed_layers}
     halo = width / 2.0
     x0, y0, x1, y1 = bbox
     gx0, gy0 = int(x0 / GRID), int(y0 / GRID)
     gx1, gy1 = int(x1 / GRID), int(y1 / GRID)
+    # Copper must keep EDGE_CLEAR off the board outline; the search bbox
+    # only clamps to the outline itself, so tracks (and via barrels, which
+    # stick out further when halo < VIA_DIA/2) get their own inset.
+    ebx0, eby0 = board.bbox[0] + EDGE_CLEAR + halo, \
+        board.bbox[1] + EDGE_CLEAR + halo
+    ebx1, eby1 = board.bbox[2] - EDGE_CLEAR - halo, \
+        board.bbox[3] - EDGE_CLEAR - halo
+    vbx0, vby0 = board.bbox[0] + EDGE_CLEAR + vdia / 2, \
+        board.bbox[1] + EDGE_CLEAR + vdia / 2
+    vbx1, vby1 = board.bbox[2] - EDGE_CLEAR - vdia / 2, \
+        board.bbox[3] - EDGE_CLEAR - vdia / 2
 
     def ok(ix, iy, li):
+        if li not in allowed:
+            return False
         x, y = ix * GRID, iy * GRID
         if not (gx0 <= ix <= gx1 and gy0 <= iy <= gy1):
+            return False
+        if not (ebx0 <= x <= ebx1 and eby0 <= y <= eby1):
             return False
         return obs.clear(x, y, COPPER[li], halo)
 
     starts, goals = set(), set()
     for pts, bag in ((src, starts), (dst, goals)):
         for (px, py, pl) in pts:
-            bag.add((int(round(px / GRID)), int(round(py / GRID)), COPPER.index(pl)))
+            li = COPPER.index(pl)
+            if li not in allowed:
+                continue
+            # Grid-snapping can move an off-grid point INTO an obstacle's
+            # clearance ring (measured: a stub tip 0.575mm from a via
+            # snapped to 0.566 and, start cells being exempt, emitted an
+            # illegal connector). Prefer a legal cell among the snap and
+            # its neighbours; keep the raw snap only if none is legal
+            # (tips in tight-but-legal fanout geometry still work).
+            cx, cy = int(round(px / GRID)), int(round(py / GRID))
+            cands = [(cx, cy), (cx + 1, cy), (cx - 1, cy),
+                     (cx, cy + 1), (cx, cy - 1)]
+            legal = [c for c in cands
+                     if math.hypot(c[0] * GRID - px, c[1] * GRID - py)
+                     <= GRID and ok(c[0], c[1], li)]
+            if legal:
+                bag.add((legal[0][0], legal[0][1], li))
+            else:
+                bag.add((cx, cy, li))
     if not starts or not goals:
         return None
     goal_xy = [(gx * GRID, gy * GRID) for gx, gy, _ in goals]
@@ -401,22 +623,48 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000):
                 path.append(n)
                 n = came[n]
             path.reverse()
-            return _emit(path, net, width)
+            return _emit(path, net, width, vdia)
         ix, iy, li = cur
         for dx, dy, c in STEPS:
             nx, ny = ix + dx, iy + dy
             if (nx, ny, li) in came or not ok(nx, ny, li):
                 continue
+            # A diagonal step's 45-degree segment cuts the corner of any
+            # obstacle that both endpoint checks clear (measured: DRC
+            # clearance misses up to 0.075mm against pad corners). Allow
+            # it only when both orthogonal neighbours are clear too, AND
+            # the segment midpoint itself (the four node checks still
+            # admit ~0.01mm undercuts against via barrels -- measured).
+            if dx and dy:
+                if not (ok(ix + dx, iy, li) and ok(ix, iy + dy, li)):
+                    continue
+                if not obs.clear((ix + dx / 2) * GRID,
+                                 (iy + dy / 2) * GRID, COPPER[li], halo):
+                    continue
             ng = g + c
             if ng < best.get((nx, ny, li), 1e18):
                 best[(nx, ny, li)] = ng
                 heapq.heappush(openq, (ng + h(nx, ny), ng, (nx, ny, li), cur))
-        for nl in range(len(COPPER)):
+        for nl in allowed:
             if nl == li or (ix, iy, nl) in came:
                 continue
+            if not (vbx0 <= ix * GRID <= vbx1 and
+                    vby0 <= iy * GRID <= vby1):
+                continue
+            # Optionally keep vias off ALL pad copper, own net included.
+            if no_via_in_pad and obs.in_pad(ix * GRID, iy * GRID,
+                                            vdia / 2 + 0.05):
+                continue
             # A via must clear foreign copper on EVERY layer it passes.
-            if not all(obs.clear(ix * GRID, iy * GRID, COPPER[k], VIA_DIA / 2)
+            if not all(obs.clear(ix * GRID, iy * GRID, COPPER[k], vdia / 2)
                        for k in range(len(COPPER))):
+                continue
+            # ...and keep hole-to-hole distance from the net's OWN vias too
+            # (same-net barrels may touch, but drills must stay 0.25mm
+            # apart; without this the router stacks a second via next to --
+            # or exactly on -- an earlier one of the same net).
+            if any(math.hypot(vx - ix * GRID, vy - iy * GRID) < 0.6
+                   for vx, vy in own_vias):
                 continue
             ng = g + VIA_COST
             if ng < best.get((ix, iy, nl), 1e18):
@@ -425,14 +673,82 @@ def route(board, obs, net, src, dst, width, bbox, max_nodes=400000):
     return None
 
 
-def _emit(path, net, width):
+def vias_in_pads(board):
+    """Vias whose barrel overlaps SMD pad copper of ANY net.
+
+    Returns [(via, ref, pad)] with via = (net, x, y, dia) and pad the full
+    Board.pads tuple (pad[7] is the footprint ref, pad[8] the pad name).
+    SMD = a pad on fewer than all copper layers (through-hole pads span all).
+    """
+    out = []
+    for v in board.vias:
+        for p in board.pads:
+            if len(p[1]) >= len(COPPER):
+                continue
+            if rect_dist(v[1], v[2], p[2], p[3], p[4], p[5], p[6]) < v[3] / 2:
+                out.append((v, p[7], p))
+    return out
+
+
+def acute_junctions(segs, min_deg=30.0):
+    """Same-net, same-layer segment pairs meeting at an angle < min_deg.
+
+    `segs` uses Board.segs tuples: (net, layer, x1, y1, x2, y2, width).
+    Pairs meet where they share an endpoint, or where one's endpoint lies on
+    the other's interior (a tee). The angle is between the two segments'
+    directions leaving the junction, so a straight continuation is 180 and
+    fine. Returns [(segA, segB, (x, y), angle_deg)].
+    """
+    eps = 1e-4
+    out = []
+    groups = defaultdict(list)
+    for s in segs:
+        if math.hypot(s[4] - s[2], s[5] - s[3]) > eps:
+            groups[(s[0], s[1])].append(s)
+
+    def ang(ax, ay, bx, by):
+        c = (ax * bx + ay * by) / (math.hypot(ax, ay) * math.hypot(bx, by))
+        return math.degrees(math.acos(max(-1.0, min(1.0, c))))
+
+    for g in groups.values():
+        seen = set()
+        for i, a in enumerate(g):
+            for j in range(i + 1, len(g)):
+                b = g[j]
+                ends_a = ((a[2], a[3], a[4], a[5]), (a[4], a[5], a[2], a[3]))
+                ends_b = ((b[2], b[3], b[4], b[5]), (b[4], b[5], b[2], b[3]))
+                cands = []   # (junction pt, dir a, dir b)
+                for ax, ay, ox, oy in ends_a:
+                    for bx, by, px, py in ends_b:
+                        if math.hypot(ax - bx, ay - by) <= eps:
+                            cands.append(((ax, ay), (ox - ax, oy - ay),
+                                          (px - bx, py - by)))
+                if not cands:
+                    for (s1, s2, e1) in ((a, b, ends_a), (b, a, ends_b)):
+                        for ex, ey, ox, oy in e1:
+                            if seg_pt_dist(s2[2], s2[3], s2[4], s2[5],
+                                           ex, ey) > eps:
+                                continue
+                            d = ((ox - ex, oy - ey))
+                            for qx, qy in ((s2[4], s2[5]), (s2[2], s2[3])):
+                                cands.append(((ex, ey), d, (qx - ex, qy - ey)))
+                for pt, da, db in cands:
+                    th = ang(da[0], da[1], db[0], db[1])
+                    key = (i, j, round(pt[0], 3), round(pt[1], 3))
+                    if th < min_deg and key not in seen:
+                        seen.add(key)
+                        out.append((a, b, pt, th))
+    return out
+
+
+def _emit(path, net, width, vdia=VIA_DIA):
     """Collapse a grid path into straight runs + vias."""
     segs, vias = [], []
     run = [path[0]]
     for node in path[1:]:
         if node[2] != run[-1][2]:                       # layer change -> via
             _flush(run, segs, net, width)
-            vias.append((net, run[-1][0] * GRID, run[-1][1] * GRID))
+            vias.append((net, run[-1][0] * GRID, run[-1][1] * GRID, vdia))
             run = [node]
             continue
         if len(run) >= 2:
@@ -456,6 +772,69 @@ def _flush(run, segs, net, width):
         return
     segs.append((net, COPPER[a[2]], a[0] * GRID, a[1] * GRID,
                  b[0] * GRID, b[1] * GRID, width))
+
+
+def chord_clear(obs, layer, width, x1, y1, x2, y2, step=GRID / 4, bbox=None):
+    """True when the straight chord keeps `width/2` off all foreign copper.
+
+    Sampling at GRID/4 leaves gaps under 1um between the sample discs -- an
+    order below the clearances being judged.
+
+    `bbox` is the board outline. obs knows nothing about it, and a chord is
+    free to bulge towards an edge that the polyline it replaces kept away
+    from -- so both ends are required to sit inside the EDGE_CLEAR inset,
+    which (the inset being a rectangle, and rectangles being convex) puts
+    the whole chord inside it too. Grid-routed points are already inside by
+    construction; hand-placed escape geometry is not checked anywhere else.
+    """
+    if bbox is not None:
+        m = EDGE_CLEAR + width / 2.0
+        if not (bbox[0] + m <= min(x1, x2) and max(x1, x2) <= bbox[2] - m
+                and bbox[1] + m <= min(y1, y2) and max(y1, y2) <= bbox[3] - m):
+            return False
+    n = max(2, int(math.hypot(x2 - x1, y2 - y1) / step))
+    for i in range(n + 1):
+        t = i / n
+        if not obs.clear(x1 + (x2 - x1) * t, y1 + (y2 - y1) * t,
+                         layer, width / 2.0):
+            return False
+    return True
+
+
+def straighten(pts, reach):
+    """Line-of-sight simplification: keep the corners the geometry needs.
+
+    `pts` is a polyline; `reach(a, b)` says whether the straight chord from
+    point a to point b is legal. Returns the subset of `pts` that survives,
+    first and last always included.
+
+    A* walks a 0.1mm grid in eight directions, so any line that is not
+    exactly 0/45/90/135 degrees arrives as an alternating staircase. Pulling
+    the string tight removes it: from each anchor take the farthest point
+    still reachable by a legal chord, keep that one, carry on from it.
+
+    The far end is found by doubling and then bisecting, which assumes a
+    chord that is blocked stays blocked as it grows -- not true in general.
+    A miss costs one extra corner and nothing else: every chord that
+    survives has been checked, so the result is never illegal.
+    """
+    if len(pts) < 3:
+        return list(pts)
+    out, i = [pts[0]], 0
+    while i < len(pts) - 1:
+        far, j = i + 1, i + 2
+        while j < len(pts) and reach(pts[i], pts[j]):
+            far, j = j, i + 2 * (j - i)
+        lo, hi = far, min(len(pts) - 1, j)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if reach(pts[i], pts[mid]):
+                lo = mid
+            else:
+                hi = mid - 1
+        out.append(pts[lo])
+        i = lo
+    return out
 
 
 def width_for(board, net):
@@ -497,7 +876,7 @@ def main():
     # components and 35 "gaps" when KiCad says only one pad is truly loose.)
     # For a poured net the correct fix is a stitching via to the pour, not a
     # track -- see --stitch.
-    poured = set(re.findall(r'\(zone[\s\S]{0,400}?\(net "([^"]+)"\)', b.text))
+    poured = poured_nets(b)
     skipped = [n for n in nets if n in poured]
     if skipped and not args.allow_poured:
         log(f"skipping poured net(s) {', '.join(sorted(skipped))} -- "

@@ -6,6 +6,8 @@ No pytest in this repo -- plain asserts, run with `python3 test_macropad_mini.py
 import sys
 import generate_macropad as gm
 import generate_macropad_mini as mini
+import heal_nets as hn
+import route_macropad_mini as rt
 
 FAILURES = []
 
@@ -101,11 +103,14 @@ def test_sot23_5_back_mirrors():
     assert '(pad "3" smd rect (at -0.95 1.3)' in b, "pin 3 not mirrored"
     assert "F.Cu" not in b
 
-def test_back_model_is_flipped():
+def test_back_model_not_double_flipped():
+    # KiCad flips a B.Cu footprint's model itself; an extra (0,180,0)/-1.6
+    # transform flips it a second time and draws the part on the top face.
     gm._ctr[0] = 0
+    assert gm._smodel("B") == {}, "back-side model must carry no extra flip"
     b = gm.fp_0603("C99", "100n", 10.0, 20.0, 0, None, "GND", "+3V3", side="B")
-    assert "(rotate (xyz 0 180 0))" in b, "3D model not flipped for the back"
-    assert "(offset (xyz 0 0 -1.6))" in b, "3D model not offset through the board"
+    assert "(rotate (xyz 0 180 0))" not in b, "3D model double-flipped for the back"
+    assert "(offset (xyz 0 0 -1.6))" not in b, "3D model pushed through the board"
 
 def test_sot23_back_mirrors():
     gm._ctr[0] = 0
@@ -474,6 +479,590 @@ def test_expected_overlap_mini():
     mini.BAND_REFS.clear()
 
 
+# ---------------------------------------------------------- routing engine
+_UNROUTED = None
+
+def _unrouted_board():
+    """Path to a freshly generated, *unrouted* copy of the mini board.
+
+    The committed board carries routed copper now, so these tests cannot
+    read it: rt.load_board() refuses a board that already has segments, and
+    the free space the route() tests probe is full of tracks. Rebuild the
+    same placement from source into a temp file instead -- same generator,
+    no routing -- so the engine sees the board it is meant to route.
+    """
+    global _UNROUTED
+    if _UNROUTED is None:
+        import os, tempfile
+        gm.FPBOX.clear()
+        pcb = mini.build_pcb()
+        _UNROUTED = os.path.join(tempfile.mkdtemp(), "unrouted.kicad_pcb")
+        with open(_UNROUTED, "w") as f:
+            f.write(pcb)
+    return _UNROUTED
+
+def _mini_board():
+    return hn.Board(_unrouted_board())
+
+def test_npth_blocks_every_copper_layer():
+    # Key (0,0)'s Ø5.2 centre NPTH is at (10.55, 25.0). A point on In2.Cu
+    # inside that hole must be reported blocked for ANY net.
+    b = _mini_board()
+    obs = hn.Obstacles(b, "COL0")
+    for layer in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"):
+        assert not obs.clear(10.55, 25.0, layer, 0.125), \
+            f"NPTH does not block {layer}"
+
+def test_via_clearance_checked_on_all_layers():
+    # route() must refuse to drop a via whose barrel would clip foreign
+    # copper on ANY layer. Plant a fake In2 track and confirm a via cannot
+    # land on top of it even when routing F.Cu -> B.Cu.
+    b = _mini_board()
+    b.segs.append(("FOREIGN", "In2.Cu", 38.0, 45.0, 42.0, 45.0, 0.25))
+    obs = hn.Obstacles(b, "TESTNET")
+    assert not all(obs.clear(40.0, 45.0, L, hn.VIA_DIA / 2)
+                   for L in hn.COPPER), "via barrel ignores inner-layer copper"
+
+def test_phase_prune_peels_a_twig_but_keeps_the_route():
+    # A tail hanging off a real route carries nothing and must go, one
+    # segment at a time; the copper that reaches a pad must stay.
+    b = _mini_board()
+    plan = rt.Plan()
+    a = rt.pad_pts(b, "U1", 26)[0]             # RUN at U1
+    c = rt.pad_pts(b, "C9", 1)[0]              # RUN at C9 -- the other end
+    keep = [("RUN", "B.Cu", a[0], a[1], c[0], c[1], 0.15)]
+    mid = ((a[0] + c[0]) / 2, (a[1] + c[1]) / 2)
+    twig = [("RUN", "B.Cu", mid[0], mid[1], mid[0], mid[1] - 1.0, 0.15),
+            ("RUN", "B.Cu", mid[0], mid[1] - 1.0, mid[0] - 0.6, mid[1] - 1.0, 0.15)]
+    plan.commit(b, keep + twig, [])
+    rt.phase_prune(b, plan)
+    assert plan.segs == keep, f"expected the twig gone, got {plan.segs}"
+
+def test_phase_prune_leaves_poured_nets_alone():
+    # A GND track ending in mid-air is connected -- by the pour it lies in.
+    b = _mini_board()
+    plan = rt.Plan()
+    stub = [("GND", "B.Cu", 30.0, 60.0, 31.0, 60.0, 0.15)]
+    plan.commit(b, stub, [])
+    rt.phase_prune(b, plan)
+    assert plan.segs == stub, "pruned copper that the GND pour connects"
+
+def test_phase_prune_drops_a_via_left_on_one_layer():
+    # A via with live copper on only one side is just a hole.
+    b = _mini_board()
+    plan = rt.Plan()
+    pad = rt.pad_pts(b, "U1", 26)[0]
+    plan.commit(b, [("RUN", "B.Cu", pad[0], pad[1], pad[0] - 1.0, pad[1], 0.15)],
+                [("RUN", pad[0] - 1.0, pad[1])])
+    rt.phase_prune(b, plan)
+    assert not plan.vias, "kept a via with copper on one layer only"
+
+def test_straighten_keeps_only_the_corners_it_needs():
+    # Pure geometry: a staircase between two points collapses to one chord
+    # when everything is reachable, and survives intact when nothing is.
+    stair = [(0.0, 0.0)]
+    for i in range(20):
+        stair.append((stair[-1][0] + 0.1, stair[-1][1]))
+        stair.append((stair[-1][0], stair[-1][1] + 0.1))
+    assert hn.straighten(stair, lambda a, b: True) == [stair[0], stair[-1]]
+    near = hn.straighten(stair, lambda a, b: abs(a[0] - b[0])
+                         + abs(a[1] - b[1]) < 0.15)
+    assert near == stair, "nothing reachable, yet points were dropped"
+
+def test_chord_clear_sees_what_a_point_check_would_miss():
+    # The chord test must fail on copper BETWEEN its endpoints, which is
+    # exactly what the endpoint-only checks of the A* cannot see.
+    b = _mini_board()
+    obs = hn.Obstacles(b, "TESTNET")
+    # key (0,0)'s O5.2 centre NPTH sits at (10.55, 25.0); both ends of this
+    # chord are outside it, the middle is not
+    assert obs.clear(7.0, 25.0, "F.Cu", 0.075)
+    assert obs.clear(14.0, 25.0, "F.Cu", 0.075)
+    assert not hn.chord_clear(obs, "F.Cu", 0.15, 7.0, 25.0, 14.0, 25.0), \
+        "chord drove straight through a mounting hole"
+    # the open strip between SW6 and SW7 takes one
+    assert hn.chord_clear(obs, "F.Cu", 0.15, 35.0, 45.0, 43.0, 45.0)
+
+def test_phase_smooth_straightens_a_staircase_and_keeps_its_ends():
+    # End to end on the real board: a hand-built staircase in open copper
+    # comes back as fewer, longer segments with the same two endpoints.
+    b = _mini_board()
+    plan = rt.Plan()
+    x, y, segs = 35.0, 45.0, []
+    for i in range(40):
+        segs.append(("TESTNET", "F.Cu", x, y, x + 0.1, y, 0.15))
+        x += 0.1
+        segs.append(("TESTNET", "F.Cu", x, y, x, y + 0.1, 0.15))
+        y += 0.1
+    plan.commit(b, segs, [])
+    # phase_smooth rounds to 4dp, which is below the 0.1mm grid and only
+    # tidies float drift from the accumulated steps
+    ends = tuple(round(v, 4) for v in
+                 (segs[0][2], segs[0][3], segs[-1][4], segs[-1][5]))
+    rt.phase_smooth(b, plan)
+    assert len(plan.segs) < len(segs) / 4, \
+        f"{len(segs)} -> {len(plan.segs)} segments is not a simplification"
+    assert tuple(round(v, 4) for v in
+                 (plan.segs[0][2], plan.segs[0][3],
+                  plan.segs[-1][4], plan.segs[-1][5])) == ends, "endpoints moved"
+    for a, c in zip(plan.segs, plan.segs[1:]):
+        assert (a[4], a[5]) == (c[2], c[3]), "smoothed path is not continuous"
+    assert [s for s in b.segs if s[0] == "TESTNET"] == plan.segs, \
+        "board copper was not updated with the straightened geometry"
+
+def test_allowed_layers_excludes_in1_from_stepping():
+    b = _mini_board()
+    obs = hn.Obstacles(b, "TESTNET")
+    got = hn.route(b, obs, "TESTNET",
+                   [(38.0, 45.0, "F.Cu")], [(38.0, 45.0, "In1.Cu")],
+                   0.25, (35.0, 42.0, 41.0, 48.0),
+                   allowed_layers=["F.Cu", "In2.Cu", "B.Cu"])
+    assert got is None, "route landed on a forbidden layer"
+
+def test_allowed_layers_default_is_all_four():
+    b = _mini_board()
+    obs = hn.Obstacles(b, "TESTNET")
+    got = hn.route(b, obs, "TESTNET",
+                   [(38.0, 45.0, "F.Cu")], [(38.0, 45.0, "B.Cu")],
+                   0.25, (35.0, 42.0, 41.0, 48.0))
+    assert got is not None, "default behaviour changed"
+    segs, vias = got
+    assert vias, "a layer change needs a via"
+
+def test_allowed_layers_via_never_lands_on_in1():
+    b = _mini_board()
+    obs = hn.Obstacles(b, "TESTNET")
+    # (30,45)/(46,45) from the plan sit inside SW6/SW7's socket-housing
+    # keepouts (5.2mm boxes centred on their mounting holes); shifted to the
+    # open strip between them, verified clear on F.Cu and B.Cu.
+    got = hn.route(b, obs, "TESTNET",
+                   [(35.0, 45.0, "F.Cu")], [(43.0, 45.0, "B.Cu")],
+                   0.25, (32.0, 42.0, 46.0, 48.0),
+                   allowed_layers=["F.Cu", "B.Cu"])
+    assert got is not None
+    # the path may only ever exist on the two allowed layers
+    segs, vias = got
+    assert {s[1] for s in segs} <= {"F.Cu", "B.Cu"}, segs
+
+
+# ---------------------------------------------------------- router scaffold
+def test_router_refuses_a_routed_board(tmp_hint="scratch copy"):
+    import shutil, tempfile, os
+    d = tempfile.mkdtemp()
+    p = os.path.join(d, "b.kicad_pcb")
+    # Start from the *unrouted* board, so the single segment appended below
+    # is the only copper on it -- otherwise the refusal proves nothing about
+    # this test's own doing.
+    shutil.copy(_unrouted_board(), p)
+    b = hn.Board(p)
+    assert not b.segs, "fixture board is not unrouted"
+    b.append([("GND", "F.Cu", 1.0, 1.0, 2.0, 1.0, 0.25)], [], p)
+    try:
+        rt.load_board(p)
+    except SystemExit:
+        return
+    raise AssertionError("router ran on a board that already has segments")
+
+def test_pad_pts_finds_u1_usb():
+    b = rt.load_board(_unrouted_board())
+    pts = rt.pad_pts(b, "U1", "47")     # USB_DP
+    assert pts and all(L == "B.Cu" for _, _, L in pts), pts
+
+def test_plan_commit_feeds_obstacles():
+    b = rt.load_board(_unrouted_board())
+    plan = rt.Plan()
+    plan.commit(b, [("COL0", "In2.Cu", 30.0, 45.0, 40.0, 45.0, 0.25)], [])
+    obs = hn.Obstacles(b, "ROW0")       # a DIFFERENT net
+    assert not obs.clear(35.0, 45.0, "In2.Cu", 0.125), \
+        "committed plan copper is invisible to the next net"
+
+def test_dump_is_deterministic_and_mcp_shaped():
+    b1, b2 = rt.load_board(_unrouted_board()), rt.load_board(_unrouted_board())
+    p1, p2 = rt.Plan(), rt.Plan()
+    for p, b in ((p1, b1), (p2, b2)):
+        p.commit(b, [("GND", "B.Cu", 1.0, 2.0, 3.0, 2.0, 0.25)],
+                 [("GND", 2.0, 2.0)])
+    import json
+    assert json.dumps(p1.dump(), sort_keys=True) == \
+           json.dumps(p2.dump(), sort_keys=True)
+    d = p1.dump()
+    s, v = d["segments"][0], d["vias"][0]
+    assert set(s) == {"start_x_mm", "start_y_mm", "end_x_mm", "end_y_mm",
+                      "layer", "width_mm", "net"}
+    assert set(v) == {"x_mm", "y_mm", "diameter_mm", "drill_mm", "net"}
+
+
+def test_fanout_produces_42_stubs_two_ranks():
+    # NOTE: despite the test's name (kept as specified), the RP2040 pinout
+    # actually wired up in generate_macropad.py's RP2040_PINOUT leaves 17
+    # of U1's 56 perimeter pins unused (16 spare GPIOs with net None, plus
+    # pin 19/TESTEN tied to GND) -- 39 used pins, not 42. The design doc's
+    # per-face table (14+11+9+8=42) predates that final GPIO allocation and
+    # was never reconciled with it; 39 is what the on-disk board actually
+    # has, confirmed against the raw .kicad_pcb pad text.
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    tips = rt.escape_fanout(b, plan)
+    # 39 signal pins + pin 19 (TESTEN, now its own GND via in the EP moat)
+    assert len(tips) == 40, len(tips)
+    # every fanout segment is a plain W_STUB stub/lane, one of the 0.10mm
+    # interior/apron lanes (SOUTH_ESCAPE), or a W_SIG reserved matrix-column
+    # corridor (COL0-COL3 southbound reservations) -- nothing below the
+    # 0.09mm floor, nothing above signal width
+    ws = {s[6] for s in plan.segs if s[0] != "GND"}
+    assert ws <= {rt.W_STUB, rt.W_SIG}, ws
+    assert min(ws) >= rt.MIN_WIDTH, ws       # Round B: no 0.10/0.09 necks left
+    # two distinct stub lengths per face -> at least two distinct tip
+    # distances from the pad row
+    import math
+    lens = {round(math.hypot(s[4]-s[2], s[5]-s[3]), 2) for s in plan.segs
+            if s[6] == rt.W_STUB}
+    assert len(lens) >= 2, lens
+
+def test_fanout_stub_clears_neighbour_pads():
+    # every stub, treated as foreign copper, must clear every U1 pad of a
+    # DIFFERENT net by >= 0.2 -- the 0.225mm arithmetic, proven on real pads.
+    # Exempt same-face pads sharing the escape ray's fixed coordinate (all
+    # pins on one face share one x, for E/W, or one y, for N/S): the
+    # max(w,h)/2 bound used below is conservative for a rotated pad and
+    # trips on that in-line neighbour even though the real 0.2mm-tall edge
+    # clears by 0.225mm.
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    rt.escape_fanout(b, plan)
+    u1 = [p for p in b.pads if p[7] == "U1" and p[8] != "57"]
+    # exact rotated-rect clearance, sampled along each committed segment:
+    # every fanout segment clears every U1 pad of a DIFFERENT net by the
+    # 0.2mm netclass clearance (0.19 allows float fuzz)
+    for n, L, x1, y1, x2, y2, w in plan.segs:
+        for p in u1:
+            if p[0] == n or L not in p[1]:
+                continue
+            worst = min(hn.rect_dist(x1 + t / 20 * (x2 - x1),
+                                     y1 + t / 20 * (y2 - y1),
+                                     p[2], p[3], p[4], p[5], p[6])
+                        for t in range(21))
+            assert worst - w / 2 >= 0.19, (n, p[8], worst)
+
+def test_ep_is_grounded_from_outside_the_pad():
+    # U1's exposed pad is the die ground and must reach the plane, but not
+    # through holes in the pad itself: nine holes in a 3.2mm pad is the one
+    # case on this board that really forces filled-and-capped vias at the
+    # fab. The vias ring the pad instead, each on a stub back to it.
+    import math
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    rt.escape_fanout(b, plan)
+    ep = [p for p in b.pads if p[7] == "U1" and p[8] == "57"][0]
+    ring = [(x, y) for n, x, y, _d in plan.vias if n == "GND"
+            and max(abs(x - ep[2]), abs(y - ep[3])) <= rt.EP_HALF + 1.75]
+    assert len(ring) >= 4, f"only {len(ring)} GND vias reached the pad"
+    for x, y in ring:
+        assert hn.rect_dist(x, y, ep[2], ep[3], ep[4], ep[5], ep[6]) \
+            >= hn.VIA_DIA / 2, f"via ({x},{y}) is inside the exposed pad"
+        assert any(min(math.hypot(s[2] - x, s[3] - y),
+                       math.hypot(s[4] - x, s[5] - y)) < 0.01
+                   for s in plan.segs if s[0] == "GND"), \
+            f"via ({x},{y}) has no stub back to the pad"
+
+def test_via_sizes_all_keep_the_annular_minimum():
+    # Every barrel the router may use has to keep JLCPCB's 0.15mm absolute
+    # annular ring for 1oz multilayer. A 0.35/0.2 via looks tempting in a
+    # tight pocket and is half that -- the ladder must not grow one.
+    for dia in rt.GND_VIA_SIZES:
+        drill = hn.drill_for(dia)
+        assert (dia - drill) / 2 >= 0.1499, \
+            f"{dia}mm via on a {drill}mm drill is a {(dia-drill)/2}mm ring"
+        assert drill >= 0.2, f"{drill}mm drill is below JLCPCB's standard 0.2"
+    assert rt.GND_VIA_SIZES[0] == hn.VIA_DIA, "widest must be the default"
+    assert list(rt.GND_VIA_SIZES) == sorted(rt.GND_VIA_SIZES, reverse=True), \
+        "sizes must be tried widest first"
+
+def test_plan_via_defaults_to_the_full_barrel():
+    # Call sites that do not care pass (net, x, y) and must get 0.6mm.
+    b = _mini_board()
+    plan = rt.Plan()
+    plan.commit(b, [], [("GND", 30.0, 60.0), ("GND", 32.0, 60.0, 0.5)])
+    assert plan.vias == [("GND", 30.0, 60.0, hn.VIA_DIA),
+                         ("GND", 32.0, 60.0, 0.5)], plan.vias
+    assert b.vias[-2:] == plan.vias, "board and plan disagree on via size"
+    d = plan.dump()["vias"]
+    assert d[0]["diameter_mm"] == hn.VIA_DIA and d[0]["drill_mm"] == 0.3
+    assert d[1]["diameter_mm"] == 0.5 and d[1]["drill_mm"] == 0.2
+
+def test_in_pad_sees_the_vias_own_net():
+    # The clearance oracle exempts same-net copper by design, so a via would
+    # never see a pad on its own net. in_pad is the second opinion that does.
+    b = _mini_board()
+    obs = hn.Obstacles(b, "GND")
+    ep = [p for p in b.pads if p[7] == "U1" and p[8] == "57"][0]
+    assert obs.clear(ep[2], ep[3], "B.Cu", 0.3), "oracle changed meaning"
+    assert obs.in_pad(ep[2], ep[3], 0.3), "in_pad is blind to a same-net pad"
+    # (38, 55) is open board between the key rows -- no pad of any net
+    assert not obs.in_pad(38.0, 55.0, 0.3), "in_pad sees a phantom"
+
+
+# ---------------------------------------------------------- chain driver
+def test_route_chain_connects_two_real_pads():
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    # R10 pad 1 and R11 pad 1 share RM2_DATA, ~4.5mm apart in the strip
+    ok = rt.route_chain(b, plan, "RM2_DATA", [("R10", "1"), ("R11", "1")])
+    assert ok and plan.segs and not plan.worklist
+
+def test_route_chain_respects_layer_restriction():
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    ok = rt.route_chain(b, plan, "RM2_DATA", [("R10", "1"), ("R11", "1")],
+                        layers=["F.Cu"])
+    assert ok and plan.segs and not plan.worklist
+    assert {s[1] for s in plan.segs} <= {"F.Cu"}
+
+def test_route_chain_failure_lands_on_worklist():
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    ok = rt.route_chain(b, plan, "RM2_DATA",
+                        [("R10", "1"), (200.0, 200.0, "F.Cu")],
+                        margins=(1.0,))
+    assert not ok and plan.worklist
+
+
+# ---------------------------------------------------------- critical phase
+def test_phase_critical_closes_its_nets():
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    tips = rt.escape_fanout(b, plan)
+    rt.phase_critical(b, plan, tips)
+    assert not plan.worklist, plan.worklist
+    assert rt.usb_skew(plan) <= 0.5, rt.usb_skew(plan)
+    # THE honest gate: every routed net is one electrically-connected
+    # island (route_chain's weak guarantee cannot vouch for this; the tree
+    # at 146b32b had six critical nets silently split at the U1 pin)
+    crit = ["XIN", "XOUT", "USB_DP", "USB_DM", "RM2_SCLK", "RM2_DATA",
+            "RM2_DOUT", "RM2_NIRQ", "RM2_CS", "RM2_ON", "RUN", "SWCLK",
+            "SWDIO", "BOOTSEL", "QSPI_SD0", "QSPI_SD1", "QSPI_SD2",
+            "QSPI_SD3", "QSPI_SCLK", "QSPI_SS"]
+    # (CC1/CC2 are deliberately partial here -- their stubs/lane/via are
+    # committed by critical, the hauls run in phase_power, gated there.)
+    assert not rt.split_nets(b, crit), rt.split_nets(b, crit)
+    # no segment is narrower than the board's/JLCPCB's 0.09mm legal floor --
+    # regression net for the QSPI necked-below-floor bug
+    assert min(s[6] for s in plan.segs) >= 0.09, "sub-floor track width"
+    # USB (Round B): J1-U4-R14/R15 on F.Cu with no via, one dive via per
+    # *_MCU leg, both halves matched
+    assert not rt.usb_gate(plan), rt.usb_gate(plan)
+    # crystal never left B.Cu and never used a via
+    xt = [s for s in plan.segs if s[0] in ("XIN", "XOUT")]
+    assert xt and all(s[1] == "B.Cu" for s in xt)
+    assert not [v for v in plan.vias if v[0] in ("XIN", "XOUT")]
+
+
+def test_power_and_matrix_close():
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    tips = rt.escape_fanout(b, plan)
+    rt.phase_critical(b, plan, tips)
+    rt.phase_power(b, plan, tips)
+    rt.phase_matrix(b, plan, tips)
+    rt.phase_late(b, plan, tips)      # STATUS_LED routes after the matrix
+    assert not plan.worklist, plan.worklist
+    # power ran wide: at least one VBUS segment at 1.0 and one +3V3 at 0.6
+    assert any(s[0] == "VBUS" and s[6] == 1.0 for s in plan.segs)
+    assert any(s[0] == "+3V3" and s[6] == 0.6 for s in plan.segs)
+    # the honest gates over the whole tree: every routed net one island,
+    # nothing under the fab floor, In1.Cu untouched, USB still matched
+    nets = (["VBUS", "VSYS", "BAT+", "+3V3", "DVDD", "ADC_AVDD",
+             "EN_LDO", "VBAT_SENSE", "PROG", "STAT", "LED_A", "LED2_A",
+             "STATUS_LED", "CC1", "CC2"]
+            + [f"ROW{r}" for r in range(4)] + [f"COL{c}" for c in range(4)]
+            + [f"N_R{r}C{c}" for r in range(4) for c in range(4)])
+    assert not rt.split_nets(b, nets), rt.split_nets(b, nets)
+    assert min(s[6] for s in plan.segs) >= 0.09
+    assert not [s for s in plan.segs if s[1] == "In1.Cu"]
+    assert rt.usb_skew(plan) <= 0.5, rt.usb_skew(plan)
+
+
+
+# ------------------------------------------------- south face + crystal ----
+def _south_nets(b):
+    return {int(p[8]): p[0] for p in b.pads
+            if p[7] == "U1" and p[8].isdigit()}
+
+
+def test_south_escapes_are_legal_on_the_fresh_board():
+    # Round A: pins 19..26 are hand-laid polylines. _assert_escapes proves
+    # each clears every foreign pad, the other escapes, and its own via.
+    b = rt.load_board(_unrouted_board())
+    nets = _south_nets(b)
+    south = {p: s for p, s in rt.SOUTH_ESCAPE.items() if 19 <= p <= 26}
+    assert sorted(south) == list(range(19, 27)), sorted(south)
+    rt._assert_escapes(b, south, {p: nets[p] for p in south})
+    # nothing under the fab floor, nothing in a pad
+    for p, (pts, needs_via, *w) in south.items():
+        assert (w[0] if w else rt.W_STUB) >= rt.MIN_WIDTH, p
+        if needs_via:
+            vx, vy = pts[-1]
+            assert not hn.Obstacles(b, nets[p]).in_pad(
+                vx, vy, hn.VIA_DIA / 2 + 0.05), f"pin {p} via is in a pad"
+
+
+def test_crystal_is_b_cu_only_no_vias_within_f1():
+    import math
+    b = rt.load_board(_unrouted_board())
+    south = rt.SOUTH_ESCAPE
+    def plen(pts):
+        return sum(math.hypot(q[0] - p[0], q[1] - p[1])
+                   for p, q in zip(pts, pts[1:]))
+    assert south[20][1] is False and south[21][1] is False   # no via
+    assert plen(south[20][0]) <= rt.CRYSTAL_BUDGET, plen(south[20][0])
+    assert plen(south[21][0]) <= rt.CRYSTAL_BUDGET, plen(south[21][0])
+    xt, xw = rt.CRYSTAL_XTAL
+    assert plen(xt) <= rt.CRYSTAL_BUDGET and xw >= rt.MIN_WIDTH
+    # the XTAL run clears everything the south pins left behind
+    plan = rt.Plan()
+    nets = _south_nets(b)
+    sub = {p: s for p, s in south.items() if 19 <= p <= 26}
+    rt._assert_escapes(b, sub, {p: nets[p] for p in sub})
+    for p, (pts, nv, *w) in sorted(sub.items()):
+        plan.commit(b, [(nets[p], "B.Cu", a[0], a[1], c[0], c[1],
+                         w[0] if w else rt.W_STUB)
+                        for a, c in zip(pts, pts[1:])],
+                    [(nets[p], pts[-1][0], pts[-1][1])] if nv else [])
+    obs = hn.Obstacles(b, "XOUT_XTAL")
+    for (x1, y1), (x2, y2) in zip(xt, xt[1:]):
+        n = max(2, int(math.hypot(x2 - x1, y2 - y1) / 0.02))
+        assert all(obs.clear(x1 + (x2 - x1) * k / n, y1 + (y2 - y1) * k / n,
+                             "B.Cu", xw / 2) for k in range(n + 1)), (x1, y1)
+
+
+def test_gate_a_new_checks_fire():
+    # gate_a_new must flag a via in a pad, a thin track, copper in the
+    # keepout, and an acute junction -- the four rework checks.
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    pad = [p for p in b.pads if p[7] == "R16" and p[8] == "1"][0]
+    plan.commit(b, [("XOUT", "B.Cu", pad[2], pad[3], pad[2] + 1, pad[3], 0.10)],
+                [("XOUT", pad[2], pad[3])])
+    ko = b.keepouts[0][1]
+    plan.commit(b, [("X", "F.Cu", ko[0][0] + 1, ko[0][1] + 1,
+                     ko[0][0] + 2, ko[0][1] + 1, 0.15),
+                    ("Y", "B.Cu", 40.0, 40.0, 41.0, 40.0, 0.15),
+                    ("Y", "B.Cu", 40.0, 40.0, 41.0, 40.2, 0.15)], [])
+    msgs = " | ".join(rt.gate_a_new(b, plan))
+    for key in ("vias in pads", "under 0.15", "keepout", "acute"):
+        assert key in msgs, (key, msgs)
+
+
+def test_nc_nets_are_not_signals():
+    assert not rt._used("") and not rt._used(None)
+    assert not rt._used("unconnected-(U1-GPIO12-Pad15)")
+    assert rt._used("GND") and rt._used("XIN")
+
+
+def test_gate_a_green_and_deterministic():
+    # the full pipeline (fanout, critical, power, matrix, GND stitching)
+    # passes the router's own physics gate, and running it twice yields a
+    # byte-identical geometry dump (no RNG, sorted iteration everywhere)
+    import json as _json
+    b1, p1 = rt.compute(rt.load_board(_unrouted_board()))
+    fails = rt.gate_a(b1, p1)
+    assert not fails, fails
+    # GND stitching happened at scale: one via per SMD GND pad or cluster
+    gnd_vias = [v for v in p1.vias if v[0] == "GND"]
+    assert len(gnd_vias) >= 40, len(gnd_vias)
+    b2, p2 = rt.compute(rt.load_board(_unrouted_board()))
+    assert (_json.dumps(p1.dump(), sort_keys=True)
+            == _json.dumps(p2.dump(), sort_keys=True)), "non-deterministic"
+
+# ---- mini-only circuit and rework checks (generate_macropad_mini) ----------
+def _gm_hash():
+    import hashlib
+    # gm numbers UUIDs from module-level counters; start each hash from 0 so
+    # two hashes in one process are comparable, and put the counters back.
+    saved = (gm._ctr[0], gm._pwr_ctr[0])
+    gm._ctr[0] = gm._pwr_ctr[0] = 0
+    gm.FPBOX.clear()
+    try:
+        t = (gm.build_schematic() + gm.build_pcb() + gm.build_pro()
+             + gm.build_dru(0.15))
+    finally:
+        gm.FPBOX.clear()
+        gm._ctr[0], gm._pwr_ctr[0] = saved
+    return hashlib.sha256(t.encode()).hexdigest()
+
+def test_mini_nets_restores_gm_tables():
+    before = (gm.NETS, gm.NETI, gm.ROWN, gm.COLN, gm.KEYNET)
+    h0 = _gm_hash()
+    with mini.mini_nets():
+        assert "VREG_VIN" not in gm.NETS and "XOUT_XTAL" in gm.NETS
+        assert gm.NETI["USB_DM_MCU"] == gm.NETS.index("USB_DM_MCU")
+        assert gm.NETS is not before[0]
+    after = (gm.NETS, gm.NETI, gm.ROWN, gm.COLN, gm.KEYNET)
+    assert all(a is b for a, b in zip(before, after)), "gm tables not restored"
+    assert "VREG_VIN" in gm.NETS
+    assert _gm_hash() == h0, "gm output changed across mini_nets()"
+
+def _mini_fps():
+    import io, contextlib
+    gm.FPBOX.clear()
+    try:
+        with contextlib.redirect_stdout(io.StringIO()):
+            mini.build_pcb()
+        return list(mini.build_pcb.last_fps)
+    finally:
+        gm.FPBOX.clear()
+
+def test_rm2_keepout_slab_and_pad_check():
+    assert mini.rm2_keepout() == (50.25, 0.0, 76.5, 5.5), mini.rm2_keepout()
+    fps = _mini_fps()
+    assert "no pad but U6" in mini.check_keepout_pads(fps)
+    # a resistor dropped into the slab (the old R10 spot) must be caught
+    bad = gm.fp_0603("R10", "470", 55.5, 4.0, 0, None, "RM2_DATA", "RM2_DOUT")
+    try:
+        mini.check_keepout_pads(fps + [bad])
+    except AssertionError as e:
+        assert "R10" in str(e), e
+        return
+    raise AssertionError("a pad inside the RM2 keepout was not caught")
+
+def test_keepout_zone_is_a_four_layer_rule_area():
+    z = mini.keepout_zone()
+    assert '(layers "F.Cu" "In1.Cu" "In2.Cu" "B.Cu")' in z
+    assert "(tracks not_allowed)" in z and "(vias not_allowed)" in z
+    assert "(copperpour not_allowed)" in z
+    import tempfile, os
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "k.kicad_pcb")
+        open(path, "w").write("(kicad_pcb\n" + z + ")\n")
+        ko = hn.Board(path).keepouts
+    assert ko == [(("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"),
+                   [(50.25, 0.0), (76.5, 0.0), (76.5, 5.5), (50.25, 5.5)])], ko
+
+def test_decap_table_covers_every_supply_pin():
+    rows = mini.decap_table(_mini_fps())
+    pins = {r[0] for r in rows}
+    assert pins == {"U1.%d" % n for n in (1, 10, 22, 23, 33, 42, 43, 44, 45,
+                                         48, 49, 50)} | {"U6.14", "U6.16"}, pins
+    d = {r[0]: r[4] for r in rows}
+    assert d["U1.33"] < 1.0 and d["U1.1"] < 1.5 and d["U1.10"] < 1.5, d
+    assert d["U6.14"] < 1.5 and d["U6.16"] < 1.5, d
+    dedicated = {c: mm for c, _p, mm in mini.dedicated_table(_mini_fps())}
+    # placement priority: C11 nearest of the north-face caps, then C10, C12, C18
+    assert dedicated["C11"] <= dedicated["C10"] <= dedicated["C12"] \
+        <= dedicated["C18"], dedicated
+
+def test_mini_pro_and_dru():
+    import json
+    d = json.loads(mini.build_pro_mini())["board"]["design_settings"]
+    assert d["rule_severities"] == {"lib_footprint_mismatch": "ignore"}
+    assert d["rules"]["min_track_width"] == 0.15
+    dru = mini.build_dru_mini()
+    assert dru.startswith(gm.build_dru(0.15))
+    assert "min_resolved_spokes 1" in dru and "courtyard_clearance" in dru
+
+def test_every_footprint_carries_fields_and_dnp():
+    import re
+    fps = _mini_fps()
+    by_ref = {re.search(r'\(property "Reference" "([^"]+)"', f).group(1): f
+              for f in fps}
+    for ref in ("U6", "SW1", "SW16"):
+        assert "dnp" in re.search(r"\(attr ([^)]*)\)", by_ref[ref]).group(1), ref
+    assert "dnp" not in re.search(r"\(attr ([^)]*)\)", by_ref["U1"]).group(1)
+    for ref, f in by_ref.items():
+        assert '(property "LCSC"' in f or ref.startswith("H"), ref
+
+
 TESTS = [
     ("pack_row: eastward", test_pack_row_eastward),
     ("pack_row: westward", test_pack_row_westward),
@@ -492,7 +1081,7 @@ TESTS = [
     ("side: flash8 back mirrors", test_flash8_back_mirrors_pin1_marker),
     ("side: rp2040 back mirrors", test_rp2040_back_mirrors_pin1_and_sides),
     ("side: sot23-5 back mirrors", test_sot23_5_back_mirrors),
-    ("side: back model flipped", test_back_model_is_flipped),
+    ("side: back model not double-flipped", test_back_model_not_double_flipped),
     ("side: sot23 back mirrors", test_sot23_back_mirrors),
     ("side: crystal back mirrors", test_crystal_back_mirrors),
     ("side: swd header back swaps layers", test_swd_header_back_swaps_layers_only),
@@ -523,6 +1112,45 @@ TESTS = [
     ("check: on-board rotated over edge", test_on_board_catches_a_rotated_part_over_the_edge),
     ("check: on-board swaps extents", test_on_board_swaps_pad_extents_when_rotated),
     ("check: expected-overlap rule", test_expected_overlap_mini),
+    ("engine: NPTH blocks all layers", test_npth_blocks_every_copper_layer),
+    ("engine: via clears all layers", test_via_clearance_checked_on_all_layers),
+    ("phase: prune peels a twig", test_phase_prune_peels_a_twig_but_keeps_the_route),
+    ("phase: prune spares poured nets", test_phase_prune_leaves_poured_nets_alone),
+    ("phase: prune drops a one-sided via", test_phase_prune_drops_a_via_left_on_one_layer),
+    ("engine: straighten keeps needed corners", test_straighten_keeps_only_the_corners_it_needs),
+    ("engine: chord_clear sees between ends", test_chord_clear_sees_what_a_point_check_would_miss),
+    ("phase: smooth straightens a staircase", test_phase_smooth_straightens_a_staircase_and_keeps_its_ends),
+    ("engine: allowed_layers excludes stepping", test_allowed_layers_excludes_in1_from_stepping),
+    ("engine: allowed_layers default", test_allowed_layers_default_is_all_four),
+    ("engine: allowed_layers via landing", test_allowed_layers_via_never_lands_on_in1),
+    ("router: refuses routed board", test_router_refuses_a_routed_board),
+    ("router: pad_pts", test_pad_pts_finds_u1_usb),
+    ("router: plan commit feeds obstacles", test_plan_commit_feeds_obstacles),
+    ("router: dump deterministic + MCP-shaped", test_dump_is_deterministic_and_mcp_shaped),
+    ("fanout: 42 stubs two ranks", test_fanout_produces_42_stubs_two_ranks),
+    ("fanout: stubs clear neighbours", test_fanout_stub_clears_neighbour_pads),
+    ("fanout: EP grounded from outside", test_ep_is_grounded_from_outside_the_pad),
+    ("engine: via sizes keep annular min", test_via_sizes_all_keep_the_annular_minimum),
+    ("plan: via size defaults + dump", test_plan_via_defaults_to_the_full_barrel),
+    ("engine: in_pad sees own-net pads", test_in_pad_sees_the_vias_own_net),
+    ("driver: chain connects pads", test_route_chain_connects_two_real_pads),
+    ("driver: layer restriction", test_route_chain_respects_layer_restriction),
+    ("driver: failure -> worklist", test_route_chain_failure_lands_on_worklist),
+    ("phase: critical closes its nets", test_phase_critical_closes_its_nets),
+    ("phase: power and matrix close", test_power_and_matrix_close),
+    ("router: south escapes legal on the fresh board",
+     test_south_escapes_are_legal_on_the_fresh_board),
+    ("router: crystal B.Cu only, no vias, within F1",
+     test_crystal_is_b_cu_only_no_vias_within_f1),
+    ("router: gate A new checks fire", test_gate_a_new_checks_fire),
+    ("router: NC nets are not signals", test_nc_nets_are_not_signals),
+    ("gate A: green + deterministic", test_gate_a_green_and_deterministic),
+    ("mini: mini_nets restores gm tables", test_mini_nets_restores_gm_tables),
+    ("mini: RM2 keepout slab + pad check", test_rm2_keepout_slab_and_pad_check),
+    ("mini: keepout zone parses (4 layers)", test_keepout_zone_is_a_four_layer_rule_area),
+    ("mini: decap table covers supply pins", test_decap_table_covers_every_supply_pin),
+    ("mini: pro + dru deltas", test_mini_pro_and_dru),
+    ("mini: fields + DNP on every footprint", test_every_footprint_carries_fields_and_dnp),
 ]
 
 if __name__ == "__main__":
@@ -530,3 +1158,89 @@ if __name__ == "__main__":
         check(name, fn)
     print(f"\n{len(TESTS) - len(FAILURES)}/{len(TESTS)} passed")
     sys.exit(1 if FAILURES else 0)
+
+
+# ------------------------------------------------- Round B: east / N / USB --
+def test_east_escape_plan_is_legal_and_has_no_wall_crossings():
+    # escape_fanout asserts every east polyline and via against the real
+    # board (pairwise too); the plan must also leave pin 1 open (+3V3 north)
+    # and dive five pins INSIDE the package, one per 0.8mm
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    tips = rt.escape_fanout(b, plan)            # raises on any illegal escape
+    P = rt.east_escape_plan()
+    assert sorted(P) == list(range(1, 12))
+    assert [p for p, (pts, v) in P.items() if not v] == [1]
+    inside = sorted(p for p, (pts, v) in P.items() if pts[-1][0] == rt.EAST_IN_X)
+    assert inside == [2, 4, 6, 8, 10], inside
+    # the two cap tie vias carry stubs into both pads (no via in a pad)
+    assert not hn.vias_in_pads(b)
+
+
+def test_widths_in_round_b_faces_are_at_the_floor():
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    rt.escape_fanout(b, plan)
+    thin = [s for s in plan.segs if s[6] < rt.MIN_WIDTH - 1e-9]
+    assert not thin, thin[:4]
+
+
+def test_dvdd_is_one_island_after_fanout():
+    # pins 23/45/50 and C11/C13 are one fanout-committed tree (only the
+    # east cap C12 joins later). _tree_pts merges by physical touch, the
+    # same rule the connectivity gate uses.
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    rt.escape_fanout(b, plan)
+    tree = rt._tree_pts(b, "DVDD", "C11", "1")
+    for ref, pad in (("U1", "23"), ("U1", "45"), ("U1", "50"),
+                     ("C13", "1")):
+        p = [q for q in b.pads if q[7] == ref and q[8] == pad][0]
+        assert any(L in p[1] and hn.pad_hit(p, x, y, L, slack=0.1)
+                   for (x, y, L) in tree), (ref, pad)
+    c12 = [q for q in b.pads if q[7] == "C12" and q[8] == "1"][0]
+    assert not any(hn.pad_hit(c12, x, y, L, slack=0.1)
+                   for (x, y, L) in tree), "C12 joins later, in phase_power"
+
+
+def test_vreg_vin_lane_is_gone_and_pin44_is_3v3():
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    rt.escape_fanout(b, plan)
+    assert not [s for s in plan.segs if s[0] == "VREG_VIN"]
+    p44 = [p for p in b.pads if p[7] == "U1" and p[8] == "44"][0]
+    assert p44[0] == "+3V3"
+
+
+def test_usb_gate_fires():
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    plan.commit(b, [("USB_DP", "B.Cu", 10, 10, 11, 10, 0.15),
+                    ("USB_DM", "F.Cu", 10, 12, 20, 12, 0.15)],
+                [("USB_DP", 10, 10), ("USB_DP_MCU", 12, 12),
+                 ("USB_DP_MCU", 14, 14)])
+    msg = " | ".join(rt.usb_gate(plan))
+    for key in ("USB_DP has 1 via", "off F.Cu", "USB_DP_MCU has 2 vias",
+                "USB_DM_MCU has 0 vias", "skew"):
+        assert key in msg, (key, msg)
+
+
+def test_usb_legs_after_critical():
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    tips = rt.escape_fanout(b, plan)
+    rt.phase_critical(b, plan, tips)
+    assert not rt.usb_gate(plan), rt.usb_gate(plan)
+    for n in ("USB_DP", "USB_DM"):
+        assert not [v for v in plan.vias if v[0] == n]
+    for n, r in (("USB_DP_MCU", "R14"), ("USB_DM_MCU", "R15")):
+        assert len([v for v in plan.vias if v[0] == n]) == 1
+        assert [s for s in plan.segs if s[0] == n and s[1] == "F.Cu"]
+    sk = rt.usb_skews(plan)
+    assert max(sk) <= 0.5, sk
+
+
+def test_phase_smooth_leaves_usb_alone():
+    assert {"USB_DM", "USB_DP", "USB_DM_MCU", "USB_DP_MCU"} <= rt.SMOOTH_EXCLUDE
+
+
+def test_ep_gate_counts_vias_on_stubs():
+    b = rt.load_board(_unrouted_board()); plan = rt.Plan()
+    rt.escape_fanout(b, plan)
+    assert not rt.ep_gate(b, plan)
+    empty = rt.Plan()
+    assert "only 0 GND vias" in " ".join(rt.ep_gate(b, empty))

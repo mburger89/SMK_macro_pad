@@ -2160,7 +2160,7 @@
 				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
 				(xyz 0 0 0)
@@ -7091,7 +7091,7 @@
 				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
 				(xyz 0 0 0)
@@ -7745,7 +7745,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -7756,13 +7756,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -8136,7 +8136,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -8147,13 +8147,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -8524,7 +8524,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -8535,13 +8535,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -9044,7 +9044,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -9055,13 +9055,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -9432,7 +9432,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -9443,13 +9443,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -9688,7 +9688,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -9699,13 +9699,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -9944,7 +9944,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -9955,13 +9955,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -10464,7 +10464,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -10475,13 +10475,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -10852,7 +10852,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -10863,13 +10863,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -11108,7 +11108,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -11119,13 +11119,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -12555,7 +12555,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -12566,13 +12566,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -12811,7 +12811,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -12822,13 +12822,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -13067,7 +13067,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -13078,13 +13078,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -13323,7 +13323,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -13334,13 +13334,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -13579,7 +13579,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -13590,13 +13590,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)
@@ -13753,7 +13753,7 @@
 				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
 				(xyz 0 0 0)
@@ -13995,7 +13995,7 @@
 		(embedded_fonts no)
 		(model "${KIPRJMOD}/3dmodels/Gateron_KS-33.step"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 -4.6)
 			)
 			(scale
 				(xyz 1 1 1)
@@ -14006,13 +14006,13 @@
 		)
 		(model "${KIPRJMOD}/3dmodels/gateron_socket.wrl"
 			(offset
-				(xyz 0 0 -1.6)
+				(xyz 0 0 0)
 			)
 			(scale
-				(xyz 2.54 2.54 2.54)
+				(xyz 1 1 1)
 			)
 			(rotate
-				(xyz 0 180 0)
+				(xyz 0 180 180)
 			)
 		)
 	)

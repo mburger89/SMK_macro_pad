@@ -24,3 +24,37 @@
 	(layer "B.SilkS")
 	(constraint text_thickness (min 0.15mm))
 )
+
+# Courtyard-only overlaps with a KS-33 socket, each verified against REAL
+# geometry (socket NPTH/pads/housing vs the other part's pad boxes, min gap
+# >= 0.29mm; see generate_macropad_mini.check_back_clearance). The socket
+# courtyard is socket outline + 0.25mm; the matrix diode tucks under its own
+# switch's pad 1 by design, and U1/U2/U3 sit in the row bands with 0.3mm of
+# copper clearance. Scoped to exactly these pairs so any new overlap still fires.
+(rule "KS-33 socket courtyard vs matrix diode (own key, verified 0.29mm copper gap)"
+	(constraint courtyard_clearance (min -2mm))
+	(condition "(A.Reference == 'D*' && B.Reference == 'SW*') || (A.Reference == 'SW*' && B.Reference == 'D*')")
+)
+
+(rule "KS-33 socket courtyard vs U1/U2/U3 (verified 0.315mm copper gap)"
+	(constraint courtyard_clearance (min -0.5mm))
+	(condition "(A.Reference == 'SW*' && (B.Reference == 'U1' || B.Reference == 'U2' || B.Reference == 'U3')) || (B.Reference == 'SW*' && (A.Reference == 'U1' || A.Reference == 'U2' || A.Reference == 'U3'))")
+)
+
+# The RM2's official courtyard (pad overhang + margin) reaches y=17.8; the
+# key-row-0 switch courtyard starts at y=17.5. Pad 14, the module's southern
+# copper, ends at y=17.5 and SW4's switch body (F.Fab) starts at y=18.0, so the
+# real gap is 0.5mm. Only the U6/SW4 pair, so any other overlap still fires.
+(rule "RM2 courtyard vs SW4 (verified 0.5mm copper-to-body gap)"
+	(constraint courtyard_clearance (min -0.5mm))
+	(condition "(A.Reference == 'U6' && B.Reference == 'SW4') || (A.Reference == 'SW4' && B.Reference == 'U6')")
+)
+
+# One resolved thermal spoke is enough for a GND pad: every SMD GND pad also
+# gets a router stitch via straight to the In1 plane, so the spoke is only the
+# pour connection. Avoids forcing solid (zone_connect 2) copper onto 0603 pads,
+# which tombstones them in reflow.
+(rule "GND pads: one resolved spoke"
+	(constraint min_resolved_spokes 1)
+	(condition "A.Type == 'Pad' && A.NetName == 'GND'")
+)

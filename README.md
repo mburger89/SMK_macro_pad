@@ -24,6 +24,26 @@ RP2040/RM2/power reference circuit and footprints.
 - **Extras:** SWD debug header, RESET + BOOTSEL buttons, one
   firmware-controlled status LED (GPIO8).
 
+> **WARNING: the full-size board is NOT fab-ready.** `generate_macropad.py`
+> and `smk_macropad/` were deliberately left frozen (output byte-identical)
+> while the mini was reworked, and they still carry five bugs the mini has
+> fixed:
+>
+> - **B1:** Q1 (the power-mux P-FET) has source and drain swapped. The mini
+>   has AO3401A with pads 1/2/3 = VBUS/VSYS/BAT+.
+> - **B2:** the RP2040's VREG_VIN floats. The mini ties it to +3V3.
+> - **B3:** the crystal is a 2-pad footprint. The mini uses a 4-pad 3225
+>   12 MHz with 15 pF load caps and a 1 k XOUT series resistor (Pico setup).
+> - **B4:** there is no RM2 antenna keepout zone. The mini has one.
+> - **B5:** the RM2 footprint is mirrored and has wrong geometry. The mini
+>   uses Raspberry Pi's official geometry (`docs/reference/rm2/`).
+>
+> The full-size schematic also still lacks the 27 ohm USB series resistors,
+> the Q1 gate pulldown and the RM2 decoupling, and its text below
+> (DMG3415U, 2.0 kohm PROG, W25Q16JV) predates the mini's part changes. Fix
+> B1-B5 in `generate_macropad.py` before building or ordering it. Only the
+> mini (`smk_macropad_mini/`) has been through the fab rework.
+
 Open `smk_macropad/smk_macropad.kicad_pro` in KiCad 9/10 (files are written
 in KiCad 8 format, which later versions read natively).
 
@@ -76,12 +96,12 @@ the generator for the authoritative pin table).
    Includes a basic automated bounding-box overlap scan (prints warnings
    for any two footprint courtyards that collide) as a sanity check —
    see `check_overlaps()`.
-2. **Not yet done: routing.** This script only places footprints and
+2. **Not yet done (full-size board only): routing.** This script only places footprints and
    declares nets — the board ships as ratsnest-only (no `(segment ...)`
    tracks). Route it either interactively in KiCad's PCB editor, or by
    adapting the sister project's `route_kbd_rp2040.py` A* router to this
    net list (same net names/topology, much smaller board).
-3. **Not yet done: fab export.** Once routed, fill zones and export
+3. **Not yet done (full-size board only): fab export.** Once routed, fill zones and export
    Gerbers using KiCad's own bundled Python (needs `pcbnew`), the same way
    the keyboard project's `export_fab.py` does.
 
@@ -340,11 +360,16 @@ into the clear bands between the key rows. Design notes:
 It imports `generate_macropad.py` rather than forking it, so a fix to a
 footprint builder reaches both boards.
 
-Its own DRC run (2026-08-15, `--refill-zones` so the GND pours are actually
-filled before clearance is judged — a fresh board declares its zones without
-filled-polygon data, and skipping this flag judges clearance against empty
-pours) found 134 violations, 143 unconnected pads, and 60 schematic-parity
-notes. As with the main board, none of that is a real defect:
+Its own DRC run as generated — before routing. **The board committed here
+is now routed and fab-exported (see "Mini status" below)**; the table below is the as-generated baseline, kept because
+it is what `generate_macropad_mini.py` produces on its own and what the
+routing is measured against. See the routing section below for the routed
+state (2026-08-15, `--refill-zones` so the GND pours
+are actually filled before clearance is judged — a fresh board declares its
+zones without filled-polygon data, and skipping this flag judges clearance
+against empty pours) found 134 violations, 143 unconnected pads, and 60
+schematic-parity notes. As with the main board, none of that is a real
+defect:
 
 | Count | Type | Assessment |
 |---|---|---|
@@ -416,6 +441,230 @@ by `check_hole_clearance()`.
   above, but sharper here since the trade was made knowingly against RF
   rather than incidentally.
 
+### Mini status (current)
+
+The mini is the board to build. It is routed, installed at
+`smk_macropad_mini/smk_macropad_mini.kicad_pcb`, and has fab files exported.
+Installed board: DRC 0 errors / 0 warnings / 0 unconnected / 0 schematic
+parity, ERC 0, 1663 segments, 213 vias. The DRC tables and routing figures
+further down this section are earlier history (as-generated baseline, first
+routed state), not the current state.
+
+**Circuit changes versus the full-size board** (mini only; owned by
+`mini_schematic.py`):
+
+- R3 6.8 k (about 150 mA charge current).
+- VREG_VIN tied to +3V3.
+- Q1 is an AO3401A P-FET: source = VSYS, drain = BAT+, with an R13 100 k
+  gate pulldown (VBUS to GND).
+- Crystal: 3225 4-pad 12 MHz (pads 2/4 on GND), 15 pF load caps C20/C21,
+  R16 1 k in series on XOUT.
+- 27 ohm USB series resistors R14/R15.
+- RM2 decoupling, antenna keepout (x 50.25-76.5, y 0-5.5, all layers, no
+  copper) and Raspberry Pi's official footprint geometry.
+- U5 flash is a substitute: GD25Q16EEIGR (C2986331) instead of the
+  out-of-stock W25Q16JVUXIQ. Its USON-8 land has not been checked against
+  the footprint.
+- LED1 (CHG) red, LED2 (STATUS) yellow-green (true green needs too high a
+  Vf for the 330 ohm resistor at 3.3 V).
+
+**Hard routing rules held:** XIN, XOUT and XOUT_XTAL on B.Cu with no vias
+(about 11-12 mm); USB_DP/USB_DM on F.Cu with no vias (skew 0.326 mm; the
+`*_MCU` legs have one via each, skew 0.240 mm); four EP thermal vias, no via
+in a pad, 0.15 mm minimum track width; no copper in the RM2 keepout.
+
+**Assembly:** JLCPCB Standard PCBA, two-sided, 4-layer, 1 oz. Do-not-place,
+hand-soldered by you and absent from BOM/CPL: U6 (the RM2 module) and
+SW1-SW16 (Gateron KS-33 hot-swap sockets). THT parts on the back (J3 SWD
+header, SW18/SW19 6 mm buttons) take JLC's manual-solder fee or can be
+hand-soldered. Several parts and all bottom-side CPL rotations are still
+unverified; follow `docs/HANDOFF.md` before paying.
+
+**Build and export:**
+
+```bash
+python3 -B build_mini.py          # about 6 min, deterministic; needs KiCad's bundled python + kicad-cli
+python3 -B export_fab_mini.py     # writes smk_macropad_mini/fab/
+```
+
+`build_mini.py` runs generate, route, fill, DRC, ERC, labels and installs the
+board (`--no-install` builds in a scratch dir only). `export_fab_mini.py`
+writes `gerbers.zip`, the drill files, `jlc_bom.csv`, `jlc_cpl.csv`,
+`cpl_review.md` and `order_notes.md` to `smk_macropad_mini/fab/` (gitignored).
+All fixes go in the generator, router or export code, never in hand-patched
+board files: the next build overwrites them.
+
+**Tests** (plain asserts, stdlib only, no pytest; run each file):
+
+```bash
+python3 test_macropad_mini.py
+python3 test_mini_engine.py
+python3 test_mini_footprints.py
+python3 test_mini_parts.py
+python3 test_mini_schematic.py
+python3 test_mini_fab.py
+python3 test_mini_build.py
+```
+
+`test_macropad_mini.py` does not yet import the other `test_mini_*` suites,
+so all seven must be run.
+
+### Routing the mini
+
+`route_macropad_mini.py` routes the whole mini board from source — run it,
+get copper. It extends `heal_nets.py`'s A* engine with a plan of phases:
+an escape fanout for the RP2040 (every used pin gets a committed stub, and
+contested corridors — the USB dives, the DVDD/VREG links, all six
+southbound matrix escapes — are *reserved by construction*, not left to
+the search), then the critical nets (crystal, USB differential pair at
+0.265mm skew, QSPI, the RM2 control lines), the power tree at proper
+widths (VBUS 1.0mm, +3V3 0.6mm), the key matrix, and finally GND stitching
+into the pours. Layer discipline is fixed: F.Cu signal + GND pour, In1.Cu
+**solid GND plane with zero routed segments**, In2.Cu signal, B.Cu signal
++ GND pour.
+
+The router never touches the board file in place. It computes, self-checks
+(gate A: full connectivity per net from its own geometry, NPTH/courtyard
+clearances), and emits to a *copy* (`--emit-file`) or a JSON dump
+(`--json`). The run is deterministic — two computes produce byte-identical
+dumps (1538 segments, 252 vias).
+
+**Straightening.** The A* walks a 0.1mm grid in eight directions, so every
+line that is not exactly 0/45/90/135° arrived as an alternating staircase —
+70% of the segments, and a few percent of length that bought nothing.
+`phase_smooth` pulls each chain straight afterwards, taking the longest
+chords that still clear everything, at whatever angle the geometry allows.
+
+It runs *after* every net is routed, and that ordering is the whole design.
+Straightening inside the search cuts corners through channels later nets
+still need — tried that way first, ADC_AVDD's only route closed and the
+phase asserted. As a post-pass no routing decision can change. Two things
+are then enforced rather than hoped for. Points that carry something —
+chain ends, junctions across the whole net, layer or width changes, points
+inside one of the net's own pads, points within 0.15mm of one of its vias —
+are pinned and cannot be straightened away. And each net's island partition
+is recomputed after straightening; if it changed at all, that net is
+reverted whole and keeps its staircase. Both rules were written against
+real failures: the first version split 17 nets and orphaned four GND stitch
+vias, because a pad joins a net only where an *endpoint* lands inside it
+(`hn.components`), not wherever copper happens to cross it.
+
+`USB_DM`/`USB_DP` are excluded by name. Their detours were swept to land at
+0.265mm skew, so the length of that copper is the design; straightening
+shortens the two legs unequally and took the skew to 2.068mm.
+
+That copper is now **in the committed board**. The path it took, and the
+one to repeat: compute to a scratch copy (`--emit-file`), check that copy
+headless with `kicad-cli pcb drc`, open the copy in KiCad's PCB editor, and
+let KiCad write the repo board itself (`Save As` over
+`smk_macropad_mini.kicad_pcb`). KiCad authors the final bytes, so the file
+is canonically formatted rather than script-serialised. Footprint placement
+is unchanged by the round trip — `kicad-cli pcb export pos` on the board
+before and after the save diffs clean, all 87 parts. Note the ordering
+hazard: `generate_macropad_mini.py` overwrites the board, so regenerating
+throws the routing away and it has to be recomputed.
+
+The external authority is `kicad-cli pcb drc --refill-zones` with the
+project's rules (min track 0.09, hole clearance 0.2, edge 0.3 — the JLCPCB
+4-layer limits above). Routed state: **zero copper violations** (clearance,
+track width, hole clearance, hole-to-hole, edge) and **one unconnected
+item, waived and documented**: U1 pad 19, the RP2040's only perimeter GND
+pin, is walled in by its own pad row, a switch keepout and the crystal's
+forced corridor; the die still grounds through the exposed pad's 3×3 via
+grid, and the GND net is otherwise fully stitched. Remaining warning
+classes are the pre-existing baselines (library-mismatch, courtyard,
+silkscreen) and `starved_thermal`, down from 8 to 4 with the straightening.
+**Dangling copper is gone entirely** — `track_dangling`, `via_dangling` and
+`copper_sliver` all read zero, where the first routed board carried 5, 3
+and 1.
+
+**Grounding U1's exposed pad without a via in it.** The RP2040's exposed
+pad is the die's primary ground and its only thermal path, and it sits in
+the middle of the QFN where no copper can leave laterally — so it used to
+take a 3×3 grid of vias dropped straight into the pad. Nine holes in a
+3.2 mm pad is the one case on this board that genuinely forces
+filled-and-capped vias at the fab, which is a process nobody wants to pay
+for. The holes moved out instead: the ring between the pad edge and the pad
+row is 1.75 mm of clear board on all four sides, which takes a 0.6 mm via
+and its clearance with room to spare, and each via gets a short stub back to
+the pad. Positions are searched, not fixed, and `_ep_ground` runs last in
+the fanout so it sees every hand-placed escape — a via guessed earlier lands
+in the lane the RM2_ON jumper needs, and `CS_VIA_WINDOW` holds RM2_CS's only
+via sites open against the same hazard. Four vias land; the pad keeps its
+ground and its thermal path.
+
+**Vias out of the other pads, and how small a via may be.** The GND
+stitching used to look for its via at r=0 — the pad centre — because that is
+the easiest place to find one. It now spirals *outward* first and only drops
+into the pad when nothing outside works and no jumper reaches a neighbour;
+the fallback is logged by name, so the count is never a surprise. Where a
+0.6 mm barrel will not fit beside a pad it tries 0.55 mm and 0.5 mm, nearest
+site first, because a short stub beats a wide barrel. That took GND's
+via-in-pad count from 41 to 4 and the board's from 97 to 60.
+
+The size ladder stops at 0.5 mm and that limit is worth recording, because
+the obvious reading of JLCPCB's capability table is wrong. "Minimum via
+0.25 mm on a 0.15 mm hole" is real but it is a *costed* option, and it
+implies a 0.05 mm annular ring — a third of the **0.15 mm absolute minimum**
+they publish for 1 oz multilayer (0.20 mm recommended). Holding that ring
+with their standard 0.2 mm drill floor gives exactly three barrels —
+0.6/0.3, 0.55/0.25, 0.5/0.2 — so a via can shed 0.1 mm of diameter, not the
+0.35 mm the table appears to offer. A test pins the ladder to those limits.
+This is why the mini's project file sets `min_through_hole_diameter` to
+0.2 mm (`build_pro(min_hole=…)`, main board unchanged at 0.3 mm): the old
+0.3 mm was this project's own conservatism, not a fab limit.
+
+Two bugs surfaced with it, both harmless until the spiral started walking
+outward: `phase_gnd` never checked the board edge (it placed copper 0.064 mm
+from the rim), and its hole-to-hole check consulted a local list the jumper
+fallback never appends to, so two vias landed 0.03 mm apart. Both now check
+every GND via on the board, drill to drill.
+
+The 60 that remain are A\* -placed vias on signal and power nets. Removing
+them needs the router to refuse via-in-pad outright, which does not yet
+converge — and the smaller barrels will not rescue the FB1/C6 pocket, where
+the pad sits in a 0.835 mm slot between two escape lanes and needs 1.125 mm.
+Moving GND vias out also cost seven starved-thermal warnings (4 → 11): those
+pads now reach the pour through a stub and resolve one spoke where they used
+to resolve two. Connected, just narrower — a fair trade against 37 holes that
+would otherwise need filling and capping.
+
+**Pruning.** Those were not stray mistakes, they were the reservations.
+The escapes and matrix corridors are committed *by construction* — more of
+them than the routing turns out to need, because having the corridor
+guaranteed is what lets the search terminate — and the surplus was left in
+place as spare capacity. It reads as a mistake when you open the board a
+year later, and DRC is little help finding it: it names only the head of
+each twig, 4 warnings for what was really 21 segments and 4 vias. So
+`phase_prune` peels it. A segment end is supported when it sits in one of
+its net's pads, on one of its vias, or on other live copper of the net on
+the same layer; anything else goes, and the pass repeats until nothing
+more falls. A via then needs live copper on two layers to justify its
+hole. Poured nets are skipped — a GND track ending in mid-air is connected
+by the pour it lies in, so "unsupported end" would mean the wrong thing.
+
+It runs on **both sides** of the straightening. Before, so dead twigs stop
+pinning points that would otherwise straighten. After, because
+straightening *makes* orphans: where a twig ended on another chain
+mid-span, pulling that chain straight moves the copper out from under it,
+and the island check cannot catch that — a twig has no pads of its own, so
+the partition is unchanged either way. A single pre-pass left 4 such
+segments behind; running it on both sides leaves none, confirmed by a
+separately written sweep of the finished board.
+
+The `copper_sliver` warning that free-angle chords introduced turned out
+to live on this orphaned copper, and went away with it.
+
+Getting to zero copper violations was mostly *engine* work, not routing
+work: DRC surfaced five bugs in the shared A* engine (diagonal corner-cut
+steps, missing board-edge clearance, a pad-rotation parser bug that
+modelled every 90°-rotated footprint 0.2mm thinner than reality, illegal
+seed-cell snapping, and same-path via pairs closer than hole-to-hole) and
+one in the generator — the In1.Cu GND plane zone was never emitted at all,
+and its pads connect solid rather than by thermal spokes because the
+spokes starve in the connector region. All are fixed at the root, so the
+main board's healer inherits the corrections.
+
 **Do not run "Update Footprints from Library" on the mini board.** Most of
 its parts are placed on B.Cu by mirroring a front-side library footprint,
 so KiCad would silently un-flip every one of them. This is the same hazard
@@ -434,6 +683,13 @@ the main board already carries, for the same reason.
   mechanical check a board like this has. Symlinked rather than copied
   because 705 kB of the 708 kB is one binary STEP file, and a second copy in
   git could silently drift from the original.
+- `build_mini.py` — one-command mini build (generate, route, DRC, ERC, labels, install).
+- `export_fab_mini.py` — JLCPCB fab export for the mini; `mini_parts.py` is
+  its parts/LCSC table, `mini_schematic.py` the mini's own schematic,
+  `mini_footprints.py` its footprint overrides, `place_labels_mini.py` the
+  silk label solver, `route_macropad_mini.py` the router.
+- `docs/HANDOFF.md` — fab-handoff checklist and landmines for the mini.
+- `docs/reference/rm2/` — Raspberry Pi's official RM2 footprint, vendored.
 - Datasheets for the RP2040/RM2/etc. are not duplicated here — see
   `~/esp/SMK_Keyboard/datasheets/` for the same parts' reference PDFs.
 
