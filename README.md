@@ -24,6 +24,26 @@ RP2040/RM2/power reference circuit and footprints.
 - **Extras:** SWD debug header, RESET + BOOTSEL buttons, one
   firmware-controlled status LED (GPIO8).
 
+> **WARNING: the full-size board is NOT fab-ready.** `generate_macropad.py`
+> and `smk_macropad/` were deliberately left frozen (output byte-identical)
+> while the mini was reworked, and they still carry five bugs the mini has
+> fixed:
+>
+> - **B1:** Q1 (the power-mux P-FET) has source and drain swapped. The mini
+>   has AO3401A with pads 1/2/3 = VBUS/VSYS/BAT+.
+> - **B2:** the RP2040's VREG_VIN floats. The mini ties it to +3V3.
+> - **B3:** the crystal is a 2-pad footprint. The mini uses a 4-pad 3225
+>   12 MHz with 15 pF load caps and a 1 k XOUT series resistor (Pico setup).
+> - **B4:** there is no RM2 antenna keepout zone. The mini has one.
+> - **B5:** the RM2 footprint is mirrored and has wrong geometry. The mini
+>   uses Raspberry Pi's official geometry (`docs/reference/rm2/`).
+>
+> The full-size schematic also still lacks the 27 ohm USB series resistors,
+> the Q1 gate pulldown and the RM2 decoupling, and its text below
+> (DMG3415U, 2.0 kohm PROG, W25Q16JV) predates the mini's part changes. Fix
+> B1-B5 in `generate_macropad.py` before building or ordering it. Only the
+> mini (`smk_macropad_mini/`) has been through the fab rework.
+
 Open `smk_macropad/smk_macropad.kicad_pro` in KiCad 9/10 (files are written
 in KiCad 8 format, which later versions read natively).
 
@@ -76,12 +96,12 @@ the generator for the authoritative pin table).
    Includes a basic automated bounding-box overlap scan (prints warnings
    for any two footprint courtyards that collide) as a sanity check —
    see `check_overlaps()`.
-2. **Not yet done: routing.** This script only places footprints and
+2. **Not yet done (full-size board only): routing.** This script only places footprints and
    declares nets — the board ships as ratsnest-only (no `(segment ...)`
    tracks). Route it either interactively in KiCad's PCB editor, or by
    adapting the sister project's `route_kbd_rp2040.py` A* router to this
    net list (same net names/topology, much smaller board).
-3. **Not yet done: fab export.** Once routed, fill zones and export
+3. **Not yet done (full-size board only): fab export.** Once routed, fill zones and export
    Gerbers using KiCad's own bundled Python (needs `pcbnew`), the same way
    the keyboard project's `export_fab.py` does.
 
@@ -341,7 +361,7 @@ It imports `generate_macropad.py` rather than forking it, so a fix to a
 footprint builder reaches both boards.
 
 Its own DRC run as generated — before routing. **The board committed here
-is now routed**; the table below is the as-generated baseline, kept because
+is now routed and fab-exported (see "Mini status" below)**; the table below is the as-generated baseline, kept because
 it is what `generate_macropad_mini.py` produces on its own and what the
 routing is measured against. See the routing section below for the routed
 state (2026-08-15, `--refill-zones` so the GND pours
@@ -420,6 +440,74 @@ by `check_hole_clearance()`.
   board is measured, same caveat as the main board's antenna-keepout entry
   above, but sharper here since the trade was made knowingly against RF
   rather than incidentally.
+
+### Mini status (current)
+
+The mini is the board to build. It is routed, installed at
+`smk_macropad_mini/smk_macropad_mini.kicad_pcb`, and has fab files exported.
+Installed board: DRC 0 errors / 0 warnings / 0 unconnected / 0 schematic
+parity, ERC 0, 1663 segments, 213 vias. The DRC tables and routing figures
+further down this section are earlier history (as-generated baseline, first
+routed state), not the current state.
+
+**Circuit changes versus the full-size board** (mini only; owned by
+`mini_schematic.py`):
+
+- R3 6.8 k (about 150 mA charge current).
+- VREG_VIN tied to +3V3.
+- Q1 is an AO3401A P-FET: source = VSYS, drain = BAT+, with an R13 100 k
+  gate pulldown (VBUS to GND).
+- Crystal: 3225 4-pad 12 MHz (pads 2/4 on GND), 15 pF load caps C20/C21,
+  R16 1 k in series on XOUT.
+- 27 ohm USB series resistors R14/R15.
+- RM2 decoupling, antenna keepout (x 50.25-76.5, y 0-5.5, all layers, no
+  copper) and Raspberry Pi's official footprint geometry.
+- U5 flash is a substitute: GD25Q16EEIGR (C2986331) instead of the
+  out-of-stock W25Q16JVUXIQ. Its USON-8 land has not been checked against
+  the footprint.
+- LED1 (CHG) red, LED2 (STATUS) yellow-green (true green needs too high a
+  Vf for the 330 ohm resistor at 3.3 V).
+
+**Hard routing rules held:** XIN, XOUT and XOUT_XTAL on B.Cu with no vias
+(about 11-12 mm); USB_DP/USB_DM on F.Cu with no vias (skew 0.326 mm; the
+`*_MCU` legs have one via each, skew 0.240 mm); four EP thermal vias, no via
+in a pad, 0.15 mm minimum track width; no copper in the RM2 keepout.
+
+**Assembly:** JLCPCB Standard PCBA, two-sided, 4-layer, 1 oz. Do-not-place,
+hand-soldered by you and absent from BOM/CPL: U6 (the RM2 module) and
+SW1-SW16 (Gateron KS-33 hot-swap sockets). THT parts on the back (J3 SWD
+header, SW18/SW19 6 mm buttons) take JLC's manual-solder fee or can be
+hand-soldered. Several parts and all bottom-side CPL rotations are still
+unverified; follow `docs/HANDOFF.md` before paying.
+
+**Build and export:**
+
+```bash
+python3 -B build_mini.py          # about 6 min, deterministic; needs KiCad's bundled python + kicad-cli
+python3 -B export_fab_mini.py     # writes smk_macropad_mini/fab/
+```
+
+`build_mini.py` runs generate, route, fill, DRC, ERC, labels and installs the
+board (`--no-install` builds in a scratch dir only). `export_fab_mini.py`
+writes `gerbers.zip`, the drill files, `jlc_bom.csv`, `jlc_cpl.csv`,
+`cpl_review.md` and `order_notes.md` to `smk_macropad_mini/fab/` (gitignored).
+All fixes go in the generator, router or export code, never in hand-patched
+board files: the next build overwrites them.
+
+**Tests** (plain asserts, stdlib only, no pytest; run each file):
+
+```bash
+python3 test_macropad_mini.py
+python3 test_mini_engine.py
+python3 test_mini_footprints.py
+python3 test_mini_parts.py
+python3 test_mini_schematic.py
+python3 test_mini_fab.py
+python3 test_mini_build.py
+```
+
+`test_macropad_mini.py` does not yet import the other `test_mini_*` suites,
+so all seven must be run.
 
 ### Routing the mini
 
@@ -595,6 +683,13 @@ the main board already carries, for the same reason.
   mechanical check a board like this has. Symlinked rather than copied
   because 705 kB of the 708 kB is one binary STEP file, and a second copy in
   git could silently drift from the original.
+- `build_mini.py` — one-command mini build (generate, route, DRC, ERC, labels, install).
+- `export_fab_mini.py` — JLCPCB fab export for the mini; `mini_parts.py` is
+  its parts/LCSC table, `mini_schematic.py` the mini's own schematic,
+  `mini_footprints.py` its footprint overrides, `place_labels_mini.py` the
+  silk label solver, `route_macropad_mini.py` the router.
+- `docs/HANDOFF.md` — fab-handoff checklist and landmines for the mini.
+- `docs/reference/rm2/` — Raspberry Pi's official RM2 footprint, vendored.
 - Datasheets for the RP2040/RM2/etc. are not duplicated here — see
   `~/esp/SMK_Keyboard/datasheets/` for the same parts' reference PDFs.
 

@@ -1,270 +1,112 @@
-# Handoff — SMK Macro Pad
+# Handoff — SMK Macro Pad (mini board, fab handoff)
 
-**Written:** 2026-08-15. **Repo:** `/Users/maxburger/esp/SMK_macro_pad`,
-public at `github.com/mburger89/SMK_macro_pad`, MIT.
-**State:** `master`, clean, in sync with origin, HEAD `723f4f9`.
+**Branch:** `feat/mini-routing`. **Repo:** `/Users/maxburger/esp/SMK_macro_pad`.
+Python generators are the source of truth; the KiCad files are build artifacts.
 
----
+> **The full-size board (`generate_macropad.py`, `smk_macropad/`) was NOT
+> reworked and is NOT fab-ready.** It is deliberately frozen (output
+> byte-identical) and shares bugs B1-B5 below. Fix them in the generator
+> before anyone builds or orders it.
 
-## What this repo is
+## Current state
 
-A 4×4 wireless macro pad — RP2040 + Raspberry Pi RM2 — where **Python
-generators are the source of truth and the KiCad files are build artifacts.**
-Two boards share one circuit:
+- Mini board: `smk_macropad_mini/smk_macropad_mini.kicad_pcb`, routed and
+  installed. DRC 0 errors / 0 warnings / 0 unconnected / 0 schematic parity.
+  ERC 0. 1663 segments, 213 vias.
+- Fab files (gitignored): `smk_macropad_mini/fab/` holds `gerbers.zip`,
+  drill, `jlc_bom.csv`, `jlc_cpl.csv`, `cpl_review.md`, `order_notes.md`.
+- Hard design rules held: XIN/XOUT/XOUT_XTAL on B.Cu with no vias (about
+  11-12 mm); USB DP/DM on F.Cu with no vias (skew 0.326 mm; `*_MCU` legs 1 via
+  each, skew 0.240 mm); 4 EP thermal vias, 0.15 mm minimum width, no via in
+  pad; no copper in the RM2 keepout (x 50.25-76.5, y 0-5.5, all layers).
+- Blockers fixed on the mini, still present on the full-size board:
+  - B1: Q1 (AO3401A) source/drain swapped; now pads 1/2/3 = VBUS/VSYS/BAT+.
+  - B2: VREG_VIN floated; now tied to +3V3.
+  - B3: 2-pad crystal; now 4-pad 3225 12 MHz, 15 pF caps, 1 k XOUT series.
+  - B4: no RM2 antenna keepout; keepout zone added.
+  - B5: RM2 footprint mirrored with wrong geometry; now Raspberry Pi's
+    official geometry (`docs/reference/rm2/`).
 
-| | `smk_macropad/` | `smk_macropad_mini/` |
-|---|---|---|
-| Size | 120 × 100 mm | **76.5 × 90.65 mm** (−42% area) |
-| Generator | `generate_macropad.py` (2100 lines) | `generate_macropad_mini.py` (1060 lines) |
-| Electronics | east column, front | **on the back**, in bands between key rows |
-| Routing | hand-routed, 792 segments | **none — 0 segments** |
-| Status | diverged from its generator; hand-edited | freshly generated, generator-faithful |
+## Fab-handoff checklist
 
-`generate_macropad_mini.py` **imports** `generate_macropad.py` rather than
-forking it, so a footprint fix reaches both boards. Its schematic is
-byte-identical to the base board's — same circuit, only placement differs.
+### 1. Order settings (from `fab/order_notes.md`)
+- [ ] JLCPCB Standard PCBA, assemble both sides.
+- [ ] 4 layers, 1.6 mm, JLC04161H-7628 stackup, 1 oz outer copper.
+      Board colour: `order_notes.md` does not specify one; choose it at order.
+- [ ] Vias tented. Edge rails, fiducials and tooling holes added by JLC.
+- [ ] Upload `gerbers.zip`, `jlc_bom.csv` and `jlc_cpl.csv`.
 
-Tests: `python3 test_macropad_mini.py` → **48/48**, stdlib only, no pytest.
+### 2. MUST check in JLC's placement preview: bottom-side rotations
+The CPL convention is bottom: `final = (180 - KiCad rot + offset) mod 360`;
+top: `final = (KiCad rot + offset) mod 360`. **It is unverified.** The offsets
+(`ROT_OFFSET` in `export_fab_mini.py`) were seeded from memory of the
+Bouni/kicad-jlcpcb-tools rotation database, which could not be fetched offline.
+- [ ] Unverified `ROT_OFFSET` footprints: RP2040_QFN56, FLASH_USON8,
+      XTAL_3225, the USB-C connector (HRO TYPE-C-31-M-12), JST SH (J2).
+- [ ] Polarity: LED1/LED2 cathodes, D1-D17, Q1, U2/U3/U4.
+- [ ] Walk the footprint-by-side checklist at the bottom of `fab/cpl_review.md`.
+- [ ] Feed every confirmed correction back into `ROT_OFFSET` in
+      `export_fab_mini.py`, then re-export.
 
----
+### 3. Parts to verify before ordering
+- [ ] **U5 GD25Q16EEIGR (C2986331):** substitute for the out-of-stock
+      W25Q16JVUXIQ (C2843335). Check its USON-8 land (pad pitch/size, exposed
+      pad) against the `FLASH_USON8` footprint.
+- [ ] **J3 SWD header C46971109** (XFCN PZ254V-21-03-A60-1900): manufacturer,
+      datasheet and pin length (listing says 10 mm overall) are unverified.
+- [ ] **SW18/SW19 TS665CJ C393938:** check the pin pitch against the 6 mm THT
+      footprint.
+- [ ] **Stock of every part**, especially those flagged "LCSC stock 0, check
+      JLC library stock" in `mini_parts.py` (the 16 V X5R capacitor note).
 
-## THE TASK IN FLIGHT: route the mini board
+### 4. Hand-solder list (not in BOM/CPL, no paste)
+- U6, the RM2 module (RMC20452T).
+- SW1-SW16, Gateron KS-33 hot-swap sockets.
+- Optional: J3, SW18, SW19 (THT on the back). Otherwise JLC charges its
+  manual-solder fee.
 
-The user asked to route `smk_macropad_mini`. We are **mid-design, not
-implementing**. Nothing has been written yet.
+### 5. Cosmetic, known
+- 11 silk ref labels were placed by the label solver's fallback ("not nearest
+  to own part") and sit away from their parts: C10, C12, C14, C19, C22, FB1,
+  Q1, R8, U3, U5, Y1. Labels around U1 on the back are crowded. Silk DRC is 0.
 
-### Decisions already made by the user — do not relitigate
+## Superseded: the round-5 XIN ruling
+The router documented a round-5 ruling called "XIN long" (a long XIN route was
+accepted; the exact original wording is not reproduced in the current docs).
+Under the old escape plan XIN ran 28-32 mm and XOUT 47 mm. **Decision M-006
+supersedes it.** Rule now: XIN, XOUT and XOUT_XTAL on B.Cu only, no vias, at
+most 15 mm each. The installed board has XIN 11.02, XOUT 11.62, XOUT_XTAL
+12.01 mm. Do not re-open the long-XIN ruling.
 
-1. **Target: fab-ready.** 0 unconnected items, DRC clean at JLCPCB 4-layer/1oz
-   limits. Not "mostly routed, finish by hand."
-2. **Layer stack.** The board is fabricated 4-layer but `In1.Cu` and `In2.Cu`
-   were **completely empty**. User chose:
-   - `F.Cu` — signal + GND pour
-   - `In1.Cu` — **solid GND plane, reserved, router must not use it**
-   - `In2.Cu` — signal
-   - `B.Cu` — signal + GND pour
-3. **Approach: extend `heal_nets.py` into a full router** (rather than
-   Freerouting, or hand-routing in KiCad).
-
-### Why that approach
-
-`heal_nets.py` (627 lines, in-repo, **stdlib only, KiCad-10 native,
-import-safe**) already has the whole engine, and exports it:
-
-| Export | What it does |
-|---|---|
-| `Board(path)` | parses pads/segments/vias/outline; appends new items as text so nothing else is disturbed |
-| `Obstacles(board, net)` | spatially-bucketed clearance oracle over *foreign* copper |
-| `route(board, obs, net, src, dst, width, bbox, max_nodes)` | 4-layer A*, via cost 12 grid steps, returns `(segs, vias)` |
-| `components(board, net)` | union-find over a net's own copper → components with pads and points |
-| `width_for(board, net)` | width taken from the net's existing copper |
-
-Constants: `GRID = 0.1`, `CLEARANCE = 0.2`, `VIA_DIA/DRILL = 0.6/0.3`,
-`DEFAULT_WIDTH = 0.15`.
-
-The alternatives were rejected for concrete reasons:
-- **Freerouting** — `kicad-cli` has **no Specctra DSN export** (verified
-  against the full export list), so it cannot be scripted; needs GUI or the
-  IPC API. Not installed; Java is present at `/usr/bin/java`. Also the
-  routing would live only in the board file.
-- **Sister project's `route_kbd_rp2040.py`** (`~/esp/SMK_Keyboard/`) — a real
-  2060-line router, but welded to keyboard geometry, **KiCad 8 net format**
-  (`(net N "name")` vs KiCad 10's `(net "name")`), and needs `sexpdata` +
-  `shapely`. `heal_nets.py` exists *because* porting it was judged the larger
-  job. Still worth reading for its `escape_fan()` QFN-fanout technique and its
-  candid docstring about where sequential-greedy routing starves.
-
-### The design as presented so far
-
-**Section 1 (presented, not yet approved) — architecture and pipeline:**
-
-```
-python3 generate_macropad_mini.py    # placement + zones (unrouted)
-python3 route_macropad_mini.py       # tracks + vias, in place
-```
-
-Key points:
-- **Zones are placement, tracks are routing.** The new `In1.Cu` GND plane is
-  emitted by the *generator*, not the router.
-- New `route_macropad_mini.py` imports `heal_nets` as a library, no fork.
-- `heal_nets.route()` needs one **backward-compatible** change: an
-  `allowed_layers` argument defaulting to all four. It currently hardcodes the
-  global `COPPER` list for both stepping and via-clearance, so there is no way
-  to reserve In1 without it.
-- **The GND plane is what makes this tractable: 54 of ~180 pad connections
-  become one via each, straight down to In1.** That includes the RP2040
-  thermal pad and every decoupling return.
-
-**Sections NOT yet written** — this is where to pick up:
-- Section 2: routing order and the starvation problem (sequential greed is
-  what defeated the sister project's router — each routed net consumes a
-  corridor the next one needed). Proposed ordering was: USB pair → RM2 gSPI →
-  crystal → power → matrix → everything else, then heal.
-- Section 3: RP2040 QFN-56 0.4 mm-pitch escape fanout.
-- Section 4: verification — 0 unconnected, DRC clean, plus the generator's
-  existing geometric checks.
-
-Then: write the spec to `docs/superpowers/specs/`, get user review, then
-`writing-plans`.
-
-### Routing problem, by the numbers
-
-- **61 nets** need routing; **0 segments** exist today.
-- GND 54 pads, +3V3 22 pads, VBUS 10, DVDD 6, then the 8 matrix buses
-  (ROW0-3/COL0-3, 5 pads each) and 16 per-key nets.
-- Hard parts: the RP2040 QFN-56 fanout at 0.4 mm pitch; and getting USB D±
-  plus RM2 gSPI from the north strip down to U1 in band B1, crossing the row-0
-  key field where back-side gaps between socket obstacles are only **1.75 mm**.
-- Easy parts: the matrix is highly regular; `In2.Cu` is completely empty
-  underneath the key field, which is exactly where `B.Cu` is congested.
-
----
-
-## Landmines — read before touching anything
-
-1. **`smk_macropad/` is a fabricated, hand-routed board with 792 segments.**
-   `guard_existing_board()` refuses to overwrite it. **Never pass `--force`.**
-   Every task in the mini-variant build verified `git status --short
-   smk_macropad/` printed nothing before committing. Keep doing that.
-2. **Routing ends the mini board's regenerate-freely era.** Once tracks exist,
-   `guard_existing_board()` protects it too, and the `.kicad_pcb` becomes
-   authoritative for layout. Re-running the *router* is fine; re-running the
-   *generator* is destructive.
-3. **Do not run "Update Footprints from Library" on the mini board.** Most of
-   its parts are placed on `B.Cu` by mirroring a front-side library footprint,
-   so KiCad would silently un-flip every one of them.
-4. **`heal_nets.py` does not model zone fill.** For *healing* that matters — a
-   poured net looks shattered into dozens of components (GND reported 36
-   components when only one pad was genuinely loose), which is why `main()`
-   skips poured nets and offers `--stitch`. For *routing* it is harmless:
-   zones are poured after and yield to tracks. But it is exactly why In1 must
-   be reserved — the router would happily carve channels through the plane.
-5. **The base generator's output must stay byte-identical** when touching
-   `generate_macropad.py`. The check used throughout, adapt as needed:
-   ```
-   # dump build_pcb/build_schematic/build_pro/build_dru from HEAD vs a copy
-   # of the pre-change file, diff. Expect 485682 bytes, IDENTICAL.
-   ```
-6. **`core.symlinks` was `false`** in `.git/config` and has been set to `true`.
-   If it reverts, `smk_macropad_mini/3dmodels` checks out as a 24-byte text
-   file instead of a symlink and KiCad silently loses all 3D models — which
-   are the only independent *mechanical* check this board has.
-7. **KiCad must be closed** before renaming/moving anything, and it holds a
-   lock file at `smk_macropad/~smk_macropad.kicad_pro.lck`.
-
----
-
-## Verification commands that work
-
+## How to regenerate
 ```bash
-# tests
-python3 test_macropad_mini.py                      # expect 48/48
-
-# regenerate the mini board (safe; writes only smk_macropad_mini/)
-python3 generate_macropad_mini.py
-
-# DRC — --refill-zones is REQUIRED. A freshly generated board declares its
-# GND pours with no filled-polygon data, so without it DRC judges clearance
-# against empty pours. The sister project logged 14 phantom violations this way.
-/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli pcb drc \
-  --format json --severity-error --severity-warning --schematic-parity \
-  --refill-zones -o /tmp/mini-drc.json \
-  smk_macropad_mini/smk_macropad_mini.kicad_pcb
-
-# renders (the only mechanical check — 3D models resolve via the symlink)
-/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli pcb render \
-  --side bottom -o /tmp/mini-bottom.png --width 1400 --height 1700 \
-  smk_macropad_mini/smk_macropad_mini.kicad_pcb
+python3 -B build_mini.py        # ~6 min, deterministic; installs the board
+python3 -B export_fab_mini.py   # writes smk_macropad_mini/fab/
 ```
+- **All fixes go in generator/router/export code** (`mini_schematic.py`,
+  `generate_macropad_mini.py`, `mini_footprints.py`, `mini_parts.py`,
+  `route_macropad_mini.py`, `place_labels_mini.py`, `export_fab_mini.py`),
+  **never in hand-patched board files**. The next build overwrites them.
+- Needs KiCad's bundled python (for the label solver) and `kicad-cli` 10.x.
+  Close KiCad first: `build_mini.py` refuses to run with lock files present.
+- Tests (plain asserts, run each): `test_macropad_mini.py`,
+  `test_mini_engine.py`, `test_mini_footprints.py`, `test_mini_parts.py`,
+  `test_mini_schematic.py`, `test_mini_fab.py`, `test_mini_build.py`.
+  `test_macropad_mini.py` does not yet aggregate the others.
+- Full history of routing rounds: `docs/superpowers/rework/router_ledger.md`.
+  Plan: `docs/superpowers/plans/2026-11-28-mini-fab-rework.md`.
 
-### Current DRC baseline (unrouted)
-
-134 violations, **143 unconnected**, and the copper gate is clean:
-**0 `clearance`, 0 `copper_edge_clearance`, 0 `hole_clearance`,
-0 `hole_near_hole`, 0 `npth_inside_courtyard`.**
-
-Remaining, all understood and none blocking:
-
-| Count | Type | Assessment |
-|---|---|---|
-| 143 | `unconnected_items` | expected — board is unrouted. **This is what routing must drive to 0.** |
-| 39 | `lib_footprint_mismatch` | benign — back-side instances differ from their front-side library copies by design |
-| 36 | `courtyards_overlap` | expected — every one pairs a switch with a back-side band part. Real clearance is proven by `check_back_clearance()` against actual pads/holes, not courtyards |
-| 30 / 22 | `silk_over_copper` / `silk_overlap` | **real remaining work** — needs a silkscreen cleanup pass before fab |
-| 6 | `starved_thermal` | GND zone spoke count; resolves on routing + refill |
-| 1 | `silk_edge_clearance` | SW17's reference field overhangs the west edge; accepted |
-
-Also outstanding: **37 schematic-parity `net_conflict` entries**, all of the
-harmless "no corresponding pin found" class, not "pad net doesn't match".
-32 are the per-key switch↔diode nets: the generator names them `N_R{r}C{c}`
-on the PCB but leaves them as **anonymous wires in the schematic** —
-`N_R0C0` appears 0 times in the generated `.kicad_sch`. Pre-existing in the
-shared `build_schematic()`; fixing it would change the main board too, so it
-was ruled out of scope. Fix location if ever wanted: `build_schematic()` in
-`generate_macropad.py`.
-
----
-
-## The mini variant's own architecture (for context)
-
-`generate_macropad_mini.py` sets `gm.PROJ`/`gm.PRJDIR` at import to repoint
-the base module at `smk_macropad_mini/` — that repointing is the *only* thing
-protecting the fabricated board, and it works because every reader of those
-globals looks them up at call time.
-
-Geometry, all derived rather than typed:
-- `KX0, KY0 = 10.55, 25.00`, pitch 19.05 → key centres x = 10.55/29.60/48.65/67.70,
-  y = 25.00/44.05/63.10/82.15
-- `BANDS`: B1 (33.07, 41.30), B2 (52.12, 60.35), B3 (71.17, 79.40), usable
-  x 1.0–75.5, `ROW_INSET = 2.05`
-- `SOCKET_FEATURES` is **parsed out of `gm.fp_gateron()`'s own emitted text**,
-  6 features per key, 96 total — pads, the three NPTH, and the plastic housing
-  bounding box. Module-level asserts tie `BAND_TOP_OFF`/`BAND_BOT_OFF` to it,
-  so changing the footprint fails the *import* rather than silently shipping
-  stale bands.
-- Mounting holes: H1–H4 at a 38.1 × 38.1 mm square pattern, each with Ø4 mm of
-  clear surface on both faces (M2 socket-head + round standoff; no washers).
-
-Checks that gate every build, all raising `AssertionError` with the offending
-refs: `check_back_clearance` (per-obstacle sidedness — the 3 NPTH are checked
-on *both* faces), `check_cell_clearance`, `check_blocks_grouped`,
-`check_on_board` (parses pads back out of the emitted text), `check_hole_clearance`,
-plus the base module's `check_overlaps` with an extended expected-overlap rule.
-
-**One rotation fact worth keeping.** KiCad maps footprint-local `(lx, ly)` to
-board `(fx + lx·cosR + ly·sinR, fy − lx·sinR + ly·cosR)`. The sign was
-confirmed empirically against the *fabricated* board: of its rotated
-footprints only `SW17` (a slide switch) is asymmetric enough to discriminate,
-and under this convention 2 of its pads land exactly on routed track
-endpoints, versus 0 under the opposite sign.
-
----
-
-## Known pre-production risks
-
-- **RM2 antenna placement is unverified.** It now shares the north edge with
-  the USB-C cable, 51.6 mm centre-to-centre — the least favourable neighbour
-  for 2.4 GHz, chosen deliberately to save 8 mm of board height. Never
-  prototyped.
-- Silkscreen needs a cleanup pass (52 combined violations).
-- Mounting pattern leaves the outer ~19 mm of board unsupported; Ø4 mm seats
-  are the geometric maximum at this size.
-- `.hardware/artifacts/02-schematic/schematic-review.md` opens with "NOT ready
-  to fab, three board-killing defects" — that is a **2026-08-14 review of the
-  main board** and may be stale. Do not read it as a verdict on the mini.
-
----
-
-## Working agreements from this session
-
-- Plans and specs live in `docs/superpowers/plans/` and `docs/superpowers/specs/`.
-- Comments explain **why**, not what — that is the house style throughout both
-  generators, and reviewers checked for it.
-- Numbers get *derived from* or *verified against* real geometry, not
-  hand-transcribed. Two genuine defects in this board were found exactly
-  because a reviewer re-derived instead of trusting a table: 13 pads sitting
-  under socket housings, and all four mounting holes drilled under switch
-  bodies.
-- Verify claims independently before accepting them. Several subagent reports
-  in this build were correct but incomplete, and one controller-supplied test
-  assertion was simply wrong.
+## Landmines
+1. **Never run "Update Footprints from Library"** on the mini board: most
+   parts are mirrored onto B.Cu and KiCad would un-flip them.
+2. The full-size generator's output must stay byte-identical unless you are
+   deliberately fixing B1-B5 there. Its HEAD baseline is 486269 bytes, sha256
+   `c3b6c0a73de0d4c6531e2ac2619e9d469ef9a0bfdfe20ec6113861d72180200b`.
+   Do not use `--force` on it.
+3. The mini schematic has diverged from the full-size one (it is owned by
+   `mini_schematic.py`).
+4. DRC needs `--refill-zones`, otherwise clearance is judged against empty
+   pours.
+5. `core.symlinks` must be `true`: `smk_macropad_mini/3dmodels` is a symlink.
+6. RM2 antenna placement (north edge, 51.6 mm from USB-C) and the whole
+   design are unprototyped; the board has never been fabricated.
