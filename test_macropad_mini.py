@@ -856,6 +856,7 @@ def test_power_and_matrix_close():
     rt.phase_critical(b, plan, tips)
     rt.phase_power(b, plan, tips)
     rt.phase_matrix(b, plan, tips)
+    rt.phase_late(b, plan, tips)      # STATUS_LED routes after the matrix
     assert not plan.worklist, plan.worklist
     # power ran wide: at least one VBUS segment at 1.0 and one +3V3 at 0.6
     assert any(s[0] == "VBUS" and s[6] == 1.0 for s in plan.segs)

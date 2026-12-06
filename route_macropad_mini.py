@@ -498,7 +498,8 @@ def _seg_seg_dist(a, b, c, d):
                hn.seg_pt_dist(a[0], a[1], b[0], b[1], c[0], c[1]),
                hn.seg_pt_dist(a[0], a[1], b[0], b[1], d[0], d[1]))
 
-def _stitch_gnd(board, plan, ref, pad_no, layer="B.Cu", reach=2.0):
+def _stitch_gnd(board, plan, ref, pad_no, layer="B.Cu", reach=2.0,
+                avoid=(), sizes=(hn.VIA_DIA,)):
     """Commit the nearest legal GND via for a GND pad of `ref`, NEVER in a
     pad: a straight W_STUB B.Cu stub from the pad centre to a via centre that
     clears every layer and every pad (own net included). Candidate sites are
@@ -517,19 +518,22 @@ def _stitch_gnd(board, plan, ref, pad_no, layer="B.Cu", reach=2.0):
                 cands.append((round(d, 6), round(vy, 4), round(vx, 4)))
     cands.sort()
     for _d, vy, vx in cands:
-        if obs.in_pad(vx, vy, hn.VIA_DIA / 2 + 0.05):
-            continue
-        if not all(obs.clear(vx, vy, L, hn.VIA_DIA / 2) for L in hn.COPPER):
+        if any(a[0] <= vx <= a[2] and a[1] <= vy <= a[3] for a in avoid):
             continue
         if not hn.chord_clear(obs, layer, W_STUB, px, py, vx, vy,
                               bbox=board.bbox):
             continue
-        if any(math.hypot(vx - v[1], vy - v[2]) < 0.6 for v in board.vias
-               if v[0] == "GND"):
-            continue
-        plan.commit(board, [("GND", layer, px, py, vx, vy, W_STUB)],
-                    [("GND", vx, vy)])
-        return True
+        for dia in sizes:
+            if obs.in_pad(vx, vy, dia / 2 + 0.05):
+                continue
+            if not all(obs.clear(vx, vy, L, dia / 2) for L in hn.COPPER):
+                continue
+            if any(math.hypot(vx - v[1], vy - v[2]) < 0.6
+                   for v in board.vias if v[0] == "GND"):
+                continue
+            plan.commit(board, [("GND", layer, px, py, vx, vy, W_STUB)],
+                        [("GND", vx, vy, dia)])
+            return True
     return False
 
 
@@ -817,7 +821,7 @@ def escape_fanout(board, plan):
     #   pin 45's via south down x=61.3 (between H2's keepout / the VBAT pocket
     #     via and U1's west stubs), west along y=37.6 (electrically under U5,
     #     a back-side part that leaves In2.Cu free) over the two cap vias
-    #     V_C11 (57.275, 37.4) and V_C13 (54.175, 37.4); each cap via
+    #     V_C11 (57.175, 37.4) and V_C13 (54.175, 37.4); each cap via
     #     has a 0.15mm B.Cu stub down into its pad (0.55 off the pad edge,
     #     never in it).
     #   pin 23's dive via (65.1, 39.65) north up x=64.2 on In2.Cu, under the
@@ -850,12 +854,12 @@ def escape_fanout(board, plan):
 
     _link("DVDD", "In2.Cu",
           [(63.7, 31.75), (63.7, 32.6), (61.3, 32.6), (61.3, 37.6),
-           (57.275, 37.6), (57.275, 37.4)],
-          [(57.275, 37.4)], [((57.275, 37.4), (57.275, 38.2))])
+           (57.175, 37.6), (57.175, 37.4)],
+          [(57.175, 37.4)], [((57.175, 37.4), (57.175, 38.2))])
     # (the branch starts on a vertex of the first run: the connectivity gate
     # unions endpoints, not segment interiors)
     _link("DVDD", "In2.Cu",
-          [(57.275, 37.6), (54.175, 37.6), (54.175, 37.4)],
+          [(57.175, 37.6), (54.175, 37.6), (54.175, 37.4)],
           [(54.175, 37.4)], [((54.175, 37.4), (54.175, 38.2))])
     _link("DVDD", "In2.Cu",
           [(65.1, 39.65), (64.2, 38.9), (64.2, 32.0), (64.7, 31.45)], [], [])
@@ -979,10 +983,23 @@ def escape_fanout(board, plan):
     # in the pad (_stitch_gnd) -- and U4.2 on the crowded USB front side.
     # (C6's old fixed stitch point (70.825, 38.55) belonged to the old FB1/C6
     # moat placement; C6 moved west. ROUND B: retarget to C15 per the plan.)
+    # Round C: C11.2, C16.2, C15.2 and C18.2 joined the list. Each is boxed
+    # in by the time phase_gnd runs (the DVDD/+3V3/crystal copper between the
+    # cap rows leaves no via site and no jumper), but its stitch is trivial
+    # while the pockets are empty.
     for ref, pad_no in (("Y1", "2"), ("Y1", "4"), ("C20", "2"), ("C21", "2"),
-                        ("C6", "2")):
-        assert _stitch_gnd(board, plan, ref, pad_no), \
-            ("GND stitch", ref, pad_no)
+                        ("C6", "2"), ("C11", "2"), ("C16", "2"),
+                        ("C15", "2"), ("C18", "2"), ("R13", "2")):
+        # C16.2's nearest sites sit at (58.8, 37.0), in the one B.Cu corridor
+        # the +3V3 cap row crosses to reach C16.1 / U1.33's dogleg: that
+        # stitch sealed the {U1.33, C16.1} island (measured). Keep it out.
+        avoid = (((57.8, 36.2, 60.0, 37.8),) if (ref, pad_no) == ("C16", "2")
+                 else ())
+        # (C16.2's only legal sites at full size are in that corridor, so it
+        # takes the 0.5mm barrel in the 0.95mm gap between C16.2 and C11.1 --
+        # the gap the Round C placement nudge (C16 +0.2, C11 -0.1) opened.)
+        assert _stitch_gnd(board, plan, ref, pad_no, reach=4.0, avoid=avoid,
+                           sizes=(0.6, 0.55, 0.5)), ("GND stitch", ref, pad_no)
     for ref, layer, gx, gy in (("U4", "F.Cu", 27.0, 6.7),):
         pad = [p for p in board.pads if p[7] == ref and p[8] == "2"][0]
         obs_g = hn.Obstacles(board, "GND")
@@ -1362,6 +1379,16 @@ def _route_direct(board, plan, net, src, dst, width, layers,
             if any(math.hypot(a[1] - b[1], a[2] - b[2]) < 0.6
                    for i, a in enumerate(vias) for b in vias[i + 1:]):
                 continue
+            # A* start cells are clearance-exempt, which is harmless for a
+            # 0.15mm track but not for a wide power one: its first leg and
+            # round end cap can sit inside the clearance of a neighbour
+            # (measured: a 1.0mm BAT+ leg 0.15 from a 0.6mm VSYS track).
+            # Wide tracks are re-checked end to end; a failure falls to the
+            # caller's next rung (narrower width).
+            if width > 0.2 and not all(
+                    hn.chord_clear(obs, sg[1], sg[6], sg[2], sg[3], sg[4],
+                                   sg[5]) for sg in segs):
+                continue
             plan.commit(board, segs, vias)
             return True
     plan.worklist.append((net, dst))
@@ -1604,6 +1631,13 @@ def crystal_metrics(plan, net):
     ln = sum(math.hypot(s[4] - s[2], s[5] - s[3])
              for s in plan.segs if s[0] == net)
     return ln, sum(1 for v in plan.vias if v[0] == net)
+
+
+# Steering waypoints for the dynamic QSPI north legs (net -> [(x, y, layer)]).
+# SD1 runs down the package interior (x=67.0, In2.Cu) instead of the x=68.6
+# line right beside the matrix dive column: that line walled In2.Cu off
+# from every east-bound ROW/COL dive (Round C measurement).
+QSPI_WAYPOINTS = {"QSPI_SD1": [(67.0, 36.5, "In2.Cu")]}
 
 
 def phase_critical(board, plan, tips, stop_after_usb=False):
@@ -1974,6 +2008,15 @@ def phase_critical(board, plan, tips, stop_after_usb=False):
         stub = [(tips[pin][0], tips[pin][1], L) for L in
                 (("B.Cu", "In2.Cu") if pin in (54, 55, 56) else ("B.Cu",))]
         dst = _pts(board, ("U5", u5_pad))
+        # optional steering waypoints (x, y, layer): the leg is routed
+        # stub -> wp1 -> ... -> U5 pad, each hop from the previous one's tip
+        for wp in QSPI_WAYPOINTS.get(net, ()):
+            wpp = [wp]
+            if not _route_direct(board, plan, net, stub, wpp, W_QSPI,
+                                 qspi_layers, margins=(15.0, 30.0),
+                                 max_nodes=4000000):
+                raise AssertionError(("QSPI waypoint", net, wp))
+            stub = wpp
         if _route_direct(board, plan, net, stub, dst, W_QSPI, qspi_layers,
                          margins=(15.0, 30.0), max_nodes=4000000):
             return
@@ -1992,6 +2035,29 @@ def phase_critical(board, plan, tips, stop_after_usb=False):
     qspi_leg("QSPI_SD1", 55, "2")
     route_qspi("QSPI_SCLK", ("U5", "6"))
     route_qspi("QSPI_SD0", ("U5", "5"))
+
+
+def _join_rm2_3v3(board, plan):
+    """Join the RM2 module's +3V3 pads (U6.14/U6.16) and the two decaps
+    under it (C23.1, C24.1) to the ANCHORED +3V3 tree, one target at a time.
+
+    Seeding from net_points (every bare pad the net owns) is what split
+    +3V3 into {U6.14, U6.16, C23.1} and {C24.1} in Round B: each hop
+    landed on the nearest bare sibling instead of the distant tree. Each
+    hop here re-derives the honest tree (_tree_pts), so every committed
+    leg grows the one anchored island."""
+    for tgt in (_pts(board, ("U6", "14")), _pts(board, ("U6", "16")),
+                _pts(board, ("C23", "1")), _pts(board, ("C24", "1"))):
+        tree = _tree_pts(board, "+3V3", "C22", "1")
+        if _already_connected(tree, tgt):
+            continue
+        if _route_direct(board, plan, "+3V3", tree, tgt, W_ESCAPE,
+                         SIGNAL_LAYERS, margins=(15.0, 30.0),
+                         max_nodes=4000000):
+            continue
+        plan.worklist[:] = [w for w in plan.worklist
+                            if w != ("+3V3", tgt)]
+        assert False, ("+3V3 RM2 join", tgt)
 
 
 def phase_power(board, plan, tips):
@@ -2053,6 +2119,9 @@ def phase_power(board, plan, tips):
     ])
     _hop(board, plan, "VBUS", j1_west,
          j1_east_v + u4_5_v + _pts(board, ("C1", "1")))
+    # R13 (Q1's gate pulldown, VBUS-GND) hangs off Q1.1's side of the tree.
+    _hop(board, plan, "VBUS", _pts(board, ("R13", "1")),
+         _tree_pts(board, "VBUS", "Q1", "1"))
 
     # CC1/CC2 -- stubs, CC1's lane and its dive-via are committed by
     # phase_critical (before USB seals the connector row); VBUS routes
@@ -2070,7 +2139,7 @@ def phase_power(board, plan, tips):
     # VSYS -- D17 -> Q1 -> U3 -> SW17 -> C3, as specified.
     hn.log("phase_power: VSYS")
     _caterpillar(board, plan, "VSYS", [
-        _pts(board, ("D17", "1")), _pts(board, ("Q1", "3")),
+        _pts(board, ("D17", "1")), _pts(board, ("Q1", "2")),
         _pts(board, ("U3", "1")), _pts(board, ("SW17", "1")),
         _pts(board, ("C3", "1")),
     ])
@@ -2081,7 +2150,7 @@ def phase_power(board, plan, tips):
     hn.log("phase_power: BAT+")
     _caterpillar(board, plan, "BAT+", [
         _pts(board, ("J2", "1")), _pts(board, ("U2", "3")),
-        _pts(board, ("C2", "1")), _pts(board, ("Q1", "2")),
+        _pts(board, ("C2", "1")), _pts(board, ("Q1", "3")),
         _pts(board, ("R6", "1")),
     ])
 
@@ -2193,13 +2262,7 @@ def phase_power(board, plan, tips):
     # lane-tip point alone is an illegal A* seed (its halo grazes the NW
     # band's walls), and seeding with the sibling bare pad included ties
     # U6.14 to U6.16 instead of to the tree (measured: 10.6mm island).
-    u614 = _pts(board, ("U6", "14"))
-    u616 = _pts(board, ("U6", "16"))
-    bare = set(u614 + u616)
-    tree = [q for q in net_points(board, plan, "+3V3") if q not in bare]
-    _route_direct(board, plan, "+3V3", tree, u614, W_ESCAPE, SIGNAL_LAYERS)
-    tree = [q for q in net_points(board, plan, "+3V3") if q not in set(u616)]
-    _route_direct(board, plan, "+3V3", tree, u616, W_ESCAPE, SIGNAL_LAYERS)
+    _join_rm2_3v3(board, plan)
 
     # Every U1 supply pin gets closed here -- there are no "sealed pocket"
     # exemptions left. The four that an earlier revision gave up on
@@ -2284,10 +2347,8 @@ def phase_power(board, plan, tips):
     # STATUS_LED -- U1 pin 11's east-face escape ends at a committed via in
     # the open field, so this is one ordinary hop out to the LED2/R12
     # junction; no escape hunt, no width below W_ESCAPE.
-    hn.log("phase_power: STATUS_LED")
-    r12_1 = _pts(board, ("R12", "1"))
-    _caterpillar_w(board, plan, "STATUS_LED",
-                   [_escape_pts(tips, 11), r12_1], W_ESCAPE)
+    # (STATUS_LED moved to phase_late, after the matrix: its In2.Cu run up
+    # x=71.0-71.4 walled the east channel off from every ROW/COL dive.)
 
     # +3V3's own ring around U1, last. The west/north/south stub tips still
     # each need a short `_escape` hop out to clear copper first (verified:
@@ -2303,6 +2364,24 @@ def phase_power(board, plan, tips):
     # geographic -- west face, south face, east face, then FB1 -- with the
     # north-face pair (48/49) and pin 1 as their own run along the corridor
     # north of U1, bridged back at U5's end.
+
+
+# Gates (x, y, layer) the southbound buses are routed through, south of
+# SW8's two pinches (see phase_matrix). Module-level so the order/gate sweep
+# can vary them.
+MATRIX_GATES = {"COL3": (72.35, 49.8, "F.Cu"),
+                "COL2": (75.85, 49.8, "F.Cu"),
+                "COL1": (72.35, 49.8, "B.Cu"),
+                "COL0": (75.85, 49.8, "In2.Cu"),
+                # ROW3's diodes live in the west field; it crosses south
+                # through the wide SW6-SW7 corridor.
+                "ROW3": (38.0, 46.0, "F.Cu")}
+# Round C: the six-bus south capacity (two pinches x three layers) is
+# assigned explicitly, and the order was swept (random orders x gate
+# assignments over the post-power state: 16 of 60 samples closed with an
+# empty worklist; this one also passes the whole gate A).
+MATRIX_BRIDGE_ORDER = ("ROW3", "COL3", "ROW0", "ROW2", "COL1", "COL0",
+                       "COL2", "ROW1")
 
 
 def phase_matrix(board, plan, tips):
@@ -2342,8 +2421,7 @@ def phase_matrix(board, plan, tips):
     # tips still waiting, instead of strangling their 0.45mm private
     # exits between the escape-via halos (measured: any other order
     # seals the last two or three 0-node).
-    ORDER = ["COL3", "COL2", "COL1", "ROW1", "COL0", "ROW3",
-             "ROW2", "ROW0"]
+    ORDER = list(MATRIX_BRIDGE_ORDER)
 
     # The six southbound buses (COLs plus ROW2/ROW3) all leave the escape
     # strip through two pinches at SW8's key: the slot west of SW8.2's
@@ -2353,13 +2431,7 @@ def phase_matrix(board, plan, tips):
     # which greedy A* never finds on its own (measured, round 6: every
     # ordering strands one or two buses 0-node). So each bus is assigned
     # a gate: pinch x layer.
-    GATES = {"COL2": (75.85, 49.8, "F.Cu"),
-             # ROW3's diodes live in the west field; it crosses south
-             # through the wide SW6-SW7 corridor. COL0/COL1 carry
-             # fanout-reserved corridors end to end (escape_fanout) and
-             # need no gates.
-             "ROW3": (38.0, 46.0, "F.Cu"),
-             "ROW2": (72.35, 49.8, "F.Cu")}
+    GATES = MATRIX_GATES
     for net in ORDER:
         hn.log(f"phase_matrix: {net} bridge")
         pads = [q for rp in tgts[net] for q in _pts(board, rp)]
@@ -2443,6 +2515,20 @@ def phase_matrix(board, plan, tips):
             route_chain(board, plan, net, [(f"SW{n}", "1"), (f"D{n}", "2")],
                         layers=["B.Cu"])
 
+def phase_late(board, plan, tips):
+    """Nets that must not take channel capacity from the matrix, routed
+    after it.
+
+    STATUS_LED -- U1 pin 11's east-face escape ends at a committed via in
+    the open field, so this is one ordinary hop out to the LED2/R12
+    junction; no escape hunt, no width below W_ESCAPE.
+    """
+    hn.log("phase_late: STATUS_LED")
+    r12_1 = _pts(board, ("R12", "1"))
+    _caterpillar_w(board, plan, "STATUS_LED",
+                   [_escape_pts(tips, 11), r12_1], W_ESCAPE)
+
+
 # --------------------------------------------------------------- GND ----
 # Pads the GND pours are trusted to feed (verified by DRC's connectivity
 # check in the headless gate): stitching them is geometrically impossible
@@ -2458,7 +2544,9 @@ def phase_matrix(board, plan, tips):
 # U3.2: verified pour-fed (kicad-cli DRC, filled zones, round 6).
 # U1.19 (TESTEN) is NOT pour-fed any more: it has a GND stub and via of its
 # own in the EP moat band, laid by SOUTH_ESCAPE.
-GND_POUR_FED = {("U3", "2")}
+# Round C: U3.2 is NOT pour-fed any more (the new VSYS/BAT+ routing cuts the
+# B.Cu pour off it: DRC "missing connection" zone-to-pad), so it is stitched.
+GND_POUR_FED = set()
 
 
 def _stitched(board, px, py, layer):
@@ -2640,7 +2728,10 @@ def phase_prune(board, plan):
     11-segment, 35mm set).
 
     A segment end is supported when it sits in one of its net's pads, on
-    one of its vias, or on other live copper of the net on the same layer.
+    one of its vias, or on other live copper of the net on the same layer
+    (within the 0.089mm physical-touch tolerance gate A uses, not merely
+    within the neighbour's half-width: a 0.14mm twig beside a track is
+    still a dangling end to DRC).
     Anything unsupported goes, and the removal repeats until nothing more
     falls: a twig is peeled one segment at a time. A via then needs live
     copper on two layers to justify its hole.
@@ -2676,7 +2767,8 @@ def phase_prune(board, plan):
                         continue
                     if any(hn.seg_pt_dist(plan.segs[j][2], plan.segs[j][3],
                                           plan.segs[j][4], plan.segs[j][5],
-                                          ex, ey) <= (w + plan.segs[j][6]) / 2
+                                          ex, ey) <= min((w + plan.segs[j][6]) / 2,
+                                                         0.089)
                            for j in live_s
                            if j != i and plan.segs[j][1] == L):
                         continue
@@ -2896,6 +2988,141 @@ def phase_smooth(board, plan):
     plan.segs = out
 
 
+def _seg_len(s):
+    return math.hypot(s[4] - s[2], s[5] - s[3])
+
+
+def _merge_collinear(net, layer, segs):
+    """Union of collinear, overlapping/touching same-layer segments as
+    consecutive non-overlapping pieces (breakpoints at every original
+    endpoint, so junctions keep exact-endpoint connectivity). Width of a
+    piece = the widest segment covering it."""
+    x0, y0 = segs[0][2], segs[0][3]
+    dx, dy = segs[0][4] - x0, segs[0][5] - y0
+    n = math.hypot(dx, dy)
+    ux, uy = dx / n, dy / n
+    t = lambda x, y: (x - x0) * ux + (y - y0) * uy
+    spans = [(min(t(s[2], s[3]), t(s[4], s[5])),
+              max(t(s[2], s[3]), t(s[4], s[5])), s[6]) for s in segs]
+    cuts = sorted({round(v, 6) for a, b, _w in spans for v in (a, b)})
+    out = []
+    for a, b in zip(cuts, cuts[1:]):
+        if b - a < 1e-6:
+            continue
+        w = max((w for lo, hi, w in spans if lo <= a + 1e-6 and hi >= b - 1e-6),
+                default=None)
+        if w is None:
+            continue
+        out.append((net, layer, round(x0 + a * ux, 4), round(y0 + a * uy, 4),
+                    round(x0 + b * ux, 4), round(y0 + b * uy, 4), w))
+    return out
+
+
+def phase_acute(board, plan, max_fixes=200):
+    """Clear same-net acute junctions (< 30 deg) left by the router.
+
+    Two cases, each checked against foreign copper (chord_clear), the net's
+    island partition (unchanged) and the junction count (strictly down):
+
+    * Collinear overlap (0 deg): doubled-back stubs and the duplicate runs
+      two rescue hops lay over each other. The segments are replaced by
+      their union, split at every old endpoint.
+    * A true acute angle: the SHORTER leg is re-hooked onto the other leg at
+      the foot of its perpendicular (a 90 deg tee); the longer leg is split
+      there. Same copper reach, no sliver wedge. Both choices of leg are
+      tried, then a few feet either side of the perpendicular.
+    """
+    fixed = 0
+    skipped = set()
+    for _ in range(max_fixes):
+        ac = [a for a in hn.acute_junctions(plan.segs)
+              if (a[0], a[1]) not in skipped]
+        if not ac:
+            break
+        a_seg, b_seg, pt, th = ac[0]
+        net, layer = a_seg[0], a_seg[1]
+        key = (a_seg, b_seg)
+        before_cnt = len(hn.acute_junctions(
+            [s for s in plan.segs if s[0] == net and s[1] == layer]))
+        before_part = _net_partition(board, net)
+        cands = []
+        if th < 1.0:
+            da = (a_seg[4] - a_seg[2], a_seg[5] - a_seg[3])
+            db = (b_seg[4] - b_seg[2], b_seg[5] - b_seg[3])
+            cross = abs(da[0] * db[1] - da[1] * db[0]) / (
+                math.hypot(*da) * math.hypot(*db))
+            if cross < 1e-3:       # collinear: merge into the union
+                merged = _merge_collinear(net, layer, [a_seg, b_seg])
+                cands.append(([a_seg, b_seg], merged, []))
+        if not cands:
+            eps = 1e-4
+            ends = lambda s, p: min(math.hypot(s[2] - p[0], s[3] - p[1]),
+                                    math.hypot(s[4] - p[0], s[5] - p[1])) <= eps
+            for mover, other in ((a_seg, b_seg), (b_seg, a_seg)):
+                if not ends(mover, pt):
+                    continue
+                if abs(_seg_len(mover)) > _seg_len(other) and ends(other, pt):
+                    continue            # prefer moving the shorter leg
+                # far end of mover
+                if math.hypot(mover[2] - pt[0], mover[3] - pt[1]) <= eps:
+                    bx, by = mover[4], mover[5]
+                else:
+                    bx, by = mover[2], mover[3]
+                # `other`'s line, from its far end towards the rest
+                ox0, oy0, ox1, oy1 = other[2], other[3], other[4], other[5]
+                L = math.hypot(ox1 - ox0, oy1 - oy0)
+                if L < 1e-6:
+                    continue
+                ux, uy = (ox1 - ox0) / L, (oy1 - oy0) / L
+                u = (bx - ox0) * ux + (by - oy0) * uy
+                h = abs((bx - ox0) * uy - (by - oy0) * ux)
+                if h < 0.002:
+                    continue
+                for off in (0.0, 0.1, -0.1, 0.2, -0.2, 0.3, -0.3, 0.5, -0.5):
+                    sx = u + off
+                    if sx <= 0.05 or sx >= L - 0.05:
+                        continue
+                    px_, py_ = ox0 + sx * ux, oy0 + sx * uy
+                    conn = (net, layer, bx, by, px_, py_, mover[6])
+                    cands.append(([mover, other],
+                                  [conn,
+                                   (net, layer, ox0, oy0, px_, py_, other[6]),
+                                   (net, layer, px_, py_, ox1, oy1, other[6])],
+                                  [conn]))
+        done = False
+        for old, new, fresh in cands:
+            # (only the connector is new copper; the split halves lie on
+            # copper that already passed)
+            obs = hn.Obstacles(board, net)
+            if not all(hn.chord_clear(obs, layer, n[6], n[2], n[3], n[4],
+                                      n[5], bbox=board.bbox) for n in fresh):
+                continue
+            trial = list(plan.segs)
+            for o in old:
+                trial.remove(o)
+            trial.extend(new)
+            if len(hn.acute_junctions(
+                    [s for s in trial if s[0] == net and s[1] == layer])) \
+                    >= before_cnt:
+                continue
+            saved = board.segs
+            board.segs = [s for s in board.segs if s[0] != net] + \
+                [s for s in trial if s[0] == net]
+            if _net_partition(board, net) != before_part:
+                board.segs = saved
+                continue
+            plan.segs = trial
+            done = True
+            fixed += 1
+            break
+        if not done:
+            skipped.add(key)
+    board.segs = list(plan.segs)
+    left = len(hn.acute_junctions(plan.segs))
+    hn.log(f"phase_acute: {fixed} fixes, {left} acute junctions left")
+
+
+
 def gate_a(board, plan):
     """The router's own physics gate, run before anything is saved.
     Returns a list of failure strings; empty means the plan may ship."""
@@ -3002,7 +3229,7 @@ def gate_a(board, plan):
 # They are computed on every run; while ROUND_B_PENDING is set they are
 # reported as "pending" instead of failing the gate. Clear the flag when the
 # last face is reworked.
-ROUND_B_PENDING = True
+ROUND_B_PENDING = False
 
 
 def usb_gate(plan):
@@ -3118,6 +3345,7 @@ def compute(board=None):
     phase_critical(board, plan, tips)
     phase_power(board, plan, tips)
     phase_matrix(board, plan, tips)
+    phase_late(board, plan, tips)
     phase_gnd(board, plan)
     # Prune on both sides of the smoothing. Before, so dead twigs stop
     # pinning points that would otherwise straighten. After, because
@@ -3128,6 +3356,10 @@ def compute(board=None):
     # (3.62mm) survived a single pre-pass.
     phase_prune(board, plan)
     phase_smooth(board, plan)
+    phase_prune(board, plan)
+    phase_acute(board, plan)
+    # Collapsing duplicate runs can leave a twig that the duplicate used to
+    # "support" (measured: a 0.14mm dangling +3V3 stub), so prune once more.
     phase_prune(board, plan)
     return board, plan
 

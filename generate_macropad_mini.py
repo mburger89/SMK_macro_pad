@@ -1223,8 +1223,8 @@ def _build_pcb():
         ("C18", "+3V3", "GND", 74.10, 38.000, 90),     # USB_VDD 48 / IOVDD 49
     ]
     west = [
-        ("C16", "+3V3", "GND", 59.60, W1, 0),          # IOVDD pin 33
-        ("C11", "DVDD", "GND", 56.50, W1, 0),          # VREG_VOUT pin 45
+        ("C16", "+3V3", "GND", 59.80, W1, 0),          # IOVDD pin 33
+        ("C11", "DVDD", "GND", 56.40, W1, 0),          # VREG_VOUT pin 45
         ("C13", "DVDD", "GND", 53.40, W1, 0),          # DVDD pin 23
         ("FB1", "+3V3", "ADC_AVDD", 50.30, W1, 180),   # ADC_AVDD filter
         ("C17", "+3V3", "GND", 47.20, W1, 0),          # IOVDD pin 42
